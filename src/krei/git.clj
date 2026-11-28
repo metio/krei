@@ -3,92 +3,95 @@
 
 (ns krei.git
   "Cache clones of managed repositories, and the branch krei proposes its
-  changes on. Everything goes through the git command line."
+  changes on. Everything goes through briko.git, which runs the git command
+  line without ever waiting for a prompt.
+
+  Every function takes `opts`, the briko.git options of its calls: :runner
+  (the briko.process runner, the local one when absent), :env (the
+  environment git's decisions read, the process environment when absent)
+  and :extra-env, plus :allow-local?, which lets a repository record name a
+  local path or file:// URL to clone from."
   (:require [babashka.fs :as fs]
-            [briko.process :as process]
+            [briko.git :as git]
             [clojure.string :as str]))
 
-(def ^:dynamic *environment*
-  "Variables added to the environment of every git call."
-  {})
-
-(defn- environment []
-  (merge (cond-> {"GIT_TERMINAL_PROMPT" "0"}
-           (str/blank? (System/getenv "GIT_SSH_COMMAND")) (assoc "GIT_SSH_COMMAND" "ssh -o BatchMode=yes"))
-         *environment*))
-
 (def run-options
-  "How every git call runs. Clone, fetch and push take as long as the
-  repository and the network need, and checkout and clean as long as the
-  working tree needs, so no deadline fits them all: a fixed one would turn
-  a large repository's first clone into a failure. A prompt cannot hold a
-  call, since stdin is closed, GIT_TERMINAL_PROMPT is 0 and ssh runs in
-  batch mode. The output krei reads is a commit id or a short status line;
-  of the error, its last 64 KiB are kept, where git puts the fatal line."
-  {:timeout-ms :none
-   :max-out-bytes 1048576
-   :max-err-bytes 65536
-   :err-keep :tail})
+  "The briko.process options krei gives every git call over briko.git's
+  defaults (no deadline, the last 64 KiB of stderr). The output krei reads
+  is a commit or tree id, so 1 MiB of stdout holds it many times over."
+  {:max-out-bytes 1048576})
+
+(defn- call-options
+  "The briko.git options of a call in `dir` under `opts`."
+  [opts dir]
+  (merge run-options (dissoc opts :allow-local?) {:dir (str dir)}))
 
 (defn git
-  "Runs git in `dir` with `args` and returns {:exit :out :err}. A git that
-  cannot be started answers exit 127 with the reason in :err."
-  [dir & args]
-  (select-keys (process/run (into ["git"] (map str) args)
-                            (assoc run-options :dir (str dir) :extra-env (environment)))
-               [:exit :out :err]))
+  "Runs git in `dir` with `args` and returns briko.process's result map
+  {:exit :out :err …}. A git that cannot be started answers exit 127 with
+  the reason in :err."
+  [opts dir & args]
+  (git/git (vec args) (call-options opts dir)))
 
 (defn git!
-  "Runs git in `dir` with `args` and returns its trimmed output, throwing on
-  failure."
-  [dir & args]
-  (let [{:keys [exit out err]} (apply git dir args)]
-    (when-not (zero? exit)
-      (throw (ex-info (str "git " (str/join " " args) ": " (str/trim (str err " " out)))
-                      {:krei/problem :git})))
-    (str/trim out)))
+  "Runs git in `dir` with `args` and returns its trimmed output. Throws
+  briko.git's ::failed for a non-zero exit, naming the subcommand and the
+  end of stderr."
+  [opts dir & args]
+  (str/trim (git/git! (vec args) (call-options opts dir))))
 
-(defn clone-url [{:keys [url host path]}]
-  (or url (str host ":" path)))
+(defn clone-url
+  "The URL to clone `repository` from: its :url, else host:path. A local
+  path or file:// URL is refused unless `opts` holds :allow-local? true, and
+  so is a URL that travels unencrypted or names a remote helper program."
+  [opts repository]
+  (git/clone-url repository (select-keys opts [:allow-local?])))
 
-(defn cache-dir [cache {:keys [host path]}]
+(defn cache-dir
+  "The directory below `cache` holding the clone of the repository at
+  `host` and `path`."
+  [cache {:keys [host path]}]
   (str (fs/path cache host path)))
 
 (defn checkout!
   "A clean checkout of the default branch of `repository` at `dir`, cloned
   on first use and fetched afterwards. Returns the commit checked out."
-  [dir {:keys [default-branch] :as repository}]
+  [opts dir {:keys [default-branch] :as repository}]
   (if (fs/directory? (fs/path dir ".git"))
-    (git! dir "fetch" "--quiet" "--prune" "origin")
+    (git! opts dir "fetch" "--quiet" "--prune" "origin")
     (do (fs/create-dirs (fs/parent dir))
-        (git! (fs/parent dir) "clone" "--quiet" "--no-checkout" (clone-url repository) dir)))
+        (git! opts (fs/parent dir) "clone" "--quiet" "--no-checkout" "--" (clone-url opts repository) (str dir))))
   (let [start (str "origin/" default-branch)]
-    (git! dir "checkout" "--quiet" "--force" "--detach" start)
-    (git! dir "clean" "--quiet" "--force" "-d" "-x")
-    (git! dir "rev-parse" "HEAD")))
+    (git! opts dir "checkout" "--quiet" "--force" "--detach" start)
+    (git! opts dir "clean" "--quiet" "--force" "-d" "-x")
+    (git! opts dir "rev-parse" "HEAD")))
 
-(defn- remote-rev [dir branch suffix]
-  (let [{:keys [exit out]} (git dir "rev-parse" "--verify" "--quiet" (str "refs/remotes/origin/" branch suffix))]
+(defn- remote-rev
+  "The object `suffix` names on origin's `branch`, such as its tree for
+  ^{tree}, or nil when origin has no such branch."
+  [opts dir branch suffix]
+  (let [{:keys [exit out]} (git opts dir "rev-parse" "--verify" "--quiet" (str "refs/remotes/origin/" branch suffix))]
     (when (zero? exit) (str/trim out))))
 
 (defn commit!
   "Commits the files `paths` of the checkout at `dir` onto `branch`, started
   from the commit checked out. A path the repository's .gitignore ignores is
   staged all the same, since krei planned it and compares the working tree,
-  ignored files included."
-  [dir branch message signoff paths]
-  (git! dir "checkout" "--quiet" "-B" branch)
-  (apply git! dir "add" "--all" "--force" "--" paths)
-  (apply git! dir "commit" "--quiet" "--message" message (when signoff ["--signoff"])))
+  ignored files included. A branch name starting with - is refused, since
+  git would read it as an option."
+  [opts dir branch message signoff paths]
+  (git! opts dir "checkout" "--quiet" "-B" (git/operand branch))
+  (apply git! opts dir "add" "--all" "--force" "--" paths)
+  (apply git! opts dir "commit" "--quiet" "--message" message (when signoff ["--signoff"])))
 
 (defn publish!
   "Pushes `branch` to origin, replacing what is there. Returns false when
   origin already holds the same files there on the same base commit, so
   nothing was pushed. A branch on an older base is pushed even with the same
   files, since it could not be fast-forwarded onto the default branch."
-  [dir branch]
-  (if (and (= (remote-rev dir branch "^{tree}") (git! dir "rev-parse" "HEAD^{tree}"))
-           (= (remote-rev dir branch "^") (git! dir "rev-parse" "HEAD^")))
+  [opts dir branch]
+  (if (and (= (remote-rev opts dir branch "^{tree}") (git! opts dir "rev-parse" "HEAD^{tree}"))
+           (= (remote-rev opts dir branch "^") (git! opts dir "rev-parse" "HEAD^")))
     false
-    (do (git! dir "push" "--quiet" "--force" "origin" (str "HEAD:refs/heads/" branch))
+    (do (git! opts dir "push" "--quiet" "--force" "origin" (str "HEAD:refs/heads/" (git/operand branch)))
         true)))

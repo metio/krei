@@ -40,7 +40,11 @@
       (edn/read-file source opts)
       (edn/read-string (slurp source) opts))))
 
-(defn- rule-file [rule-dirs rule]
+(defn- rule-file
+  "Where the rule named `rule` lives: {:source path :dir directory} for the
+  first of `rule-dirs` holding it, else {:source resource-url :resource-dir}
+  for a rule krei ships, else nil."
+  [rule-dirs rule]
   (let [file (str (name rule) ".edn")]
     (or (some #(let [p (fs/path % file)] (when (fs/exists? p) {:source (str p) :dir (str (fs/parent p))})) rule-dirs)
         (when-let [resource (io/resource (str "krei/rules/" file))]
@@ -57,7 +61,10 @@
            (dissoc location :source)
            {:id (keyword (name rule))})))
 
-(defn load-rules [{:keys [rules rule-dirs]}]
+(defn load-rules
+  "The rules the config names under :rules, each loaded from :rule-dirs or
+  the rules krei ships."
+  [{:keys [rules rule-dirs]}]
   (mapv #(load-rule rule-dirs %) rules))
 
 (defn applies?
@@ -70,27 +77,46 @@
        (not-any? #(get facts %) unless)
        (not (contains? (set (:skip facts)) id))))
 
-(defn relative-path
-  "`path` when it names a file inside the repository, an error otherwise."
+(defn- leaves!
+  "Throws the problem of a rule naming `path`, which leaves the repository."
   [path]
-  (let [p (fs/path path)]
-    (when (or (str/blank? path) (fs/absolute? p) (some #{".." "." ".git"} (map str (seq p))))
-      (throw (ex-info (str "the path " path " leaves the repository") {:krei/problem :rule})))
-    path))
+  (throw (ex-info (str "the path " path " leaves the repository") {:krei/problem :rule})))
 
-(defn- inside?
-  "Whether `p`, with every symlink on its way resolved, lies in `dir`."
-  [dir p]
-  (let [root (str (fs/canonicalize dir))
-        target (str (fs/canonicalize p))]
-    (or (= root target) (str/starts-with? target (str root "/")))))
+(defn- within
+  "What `f` returns for the checkout at `dir` and `path`, f being one of
+  briko.fs's containment functions. A path that climbs out of `dir` or
+  passes through a symbolic link is a rule problem."
+  [f dir path]
+  (try
+    (f dir path)
+    (catch clojure.lang.ExceptionInfo e
+      (if (#{:briko.fs/escapes :briko.fs/through-symlink} (:type (ex-data e)))
+        (leaves! path)
+        (throw e)))))
+
+(defn relative-path
+  "`path` as a normalised relative path when it names a file inside the
+  repository and outside its .git directory, a rule problem otherwise.
+  briko.fs/relative-path refuses an absolute path, a .. component and NUL;
+  .git is krei's own policy, since a rule writing there would rewrite the
+  repository's history or configuration."
+  [path]
+  (let [p (try (bfs/relative-path path)
+               (catch clojure.lang.ExceptionInfo e
+                 (if (bfs/refusal? e) (leaves! path) (throw e))))]
+    (when (some #{".git"} (str/split p #"/"))
+      (leaves! path))
+    p))
 
 (defn- checkout-file?
-  "Whether `p` is a regular file of the checkout at `dir`: not a symlink, and
-  not reached through a symlinked directory, so krei never reads, and then
-  commits, a file from outside the repository."
-  [dir p]
-  (and (fs/regular-file? p {:nofollow-links true}) (inside? dir p)))
+  "Whether `path` names a regular file of the checkout at `dir`: not a
+  symlink, and not reached through a symlinked directory, so krei never
+  reads, and then commits, a file from outside the repository."
+  [dir path]
+  (try
+    (fs/regular-file? (bfs/resolve-within dir path) {:nofollow-links true})
+    (catch clojure.lang.ExceptionInfo e
+      (if (bfs/refusal? e) false (throw e)))))
 
 (defn- template-text
   "The text of the file `template` beside the rule, or nil when there is none."
@@ -100,7 +126,9 @@
     (let [p (fs/path dir template)] (when (fs/regular-file? p) (slurp (str p))))
     (some-> (io/resource (str resource-dir "/" template)) slurp)))
 
-(defn- beside-rule [rule template]
+(defn- beside-rule
+  "The text of the file `template` beside the rule, which must exist."
+  [rule template]
   (or (template-text rule template)
       (throw (ex-info (str "no template " template) {:krei/problem :rule}))))
 
@@ -108,11 +136,10 @@
   "The bytes of `source`, as another rule writes it in this run if one does,
   else as the checkout at `dir` holds it."
   [dir source pending]
-  (let [planned (get pending source)
-        path (fs/path dir source)]
+  (let [planned (get pending source)]
     (cond
       (bytes? planned) planned
-      (checkout-file? dir path) (fs/read-all-bytes path)
+      (checkout-file? dir source) (fs/read-all-bytes (fs/path dir source))
       :else (throw (ex-info (str "no file " source " to copy") {:krei/problem :rule})))))
 
 (defn- preserved
@@ -120,21 +147,24 @@
   the existing file at `path` whose first group is the same, so a value such
   as a pinned version stays as the repository has it once the file exists."
   [text dir path patterns]
-  (let [p (fs/path dir path)]
-    (if (and (seq patterns) (checkout-file? dir p))
-      (let [existing (slurp (str p))]
+  (if (and (seq patterns) (checkout-file? dir path))
+      (let [existing (slurp (str (fs/path dir path)))]
         (reduce (fn [text pattern]
                   (let [re (re-pattern pattern)
                         kept (into {} (for [[whole k] (re-seq re existing)] [k whole]))]
                     (str/replace text re (fn [[whole k]] (get kept k whole)))))
                 text
                 patterns))
-      text)))
+      text))
 
-(defn- current [dir path]
+(defn- current
+  "The bytes of the file `path` of the checkout at `dir`, :other when
+  something else is there (a link, a directory, a file reached through a
+  link), or nil when nothing is."
+  [dir path]
   (let [p (fs/path dir path)]
     (when (fs/exists? p {:nofollow-links true})
-      (if (checkout-file? dir p) (fs/read-all-bytes p) :other))))
+      (if (checkout-file? dir path) (fs/read-all-bytes p) :other))))
 
 (defn- utf-8
   "The text of `bytes`, or nil when they are no valid UTF-8."
@@ -247,10 +277,14 @@
     :else (throw (ex-info (str "the rule " (name (:id rule)) " holds an unknown file " (pr-str spec)) {:krei/problem :rule}))))
 
 
-(defn- comparable [content]
+(defn- comparable
+  "`content` in a form = compares by value: bytes as a vector."
+  [content]
   (if (bytes? content) (vec content) content))
 
-(defn- glob? [path]
+(defn- glob?
+  "Whether `path` holds a glob character."
+  [path]
   (boolean (re-find #"[*?\[{]" path)))
 
 (defn- matching
@@ -339,35 +373,27 @@
                      :else (assoc change :action :update)))))
          vec)))
 
-(defn- inside! [dir p]
-  (when-not (inside? dir p)
-    (throw (ex-info (str "the path " p " leaves the repository") {:krei/problem :rule}))))
-
 (defn apply!
-  "Writes `changes` into the checkout at `dir`."
+  "Writes `changes` into the checkout at `dir`. Each path is resolved below
+  `dir` without passing through a symbolic link, and parent directories are
+  created the same way, so nothing is written or created outside the
+  repository."
   [dir changes]
-  (doseq [{:keys [path action content]} changes
-          :let [p (fs/path dir path)]]
-    ;; the nearest existing ancestor decides where create-dirs would write,
-    ;; so it is checked before anything is created
-    (inside! dir (first (filter fs/exists? (iterate fs/parent (fs/parent p)))))
-    (fs/create-dirs (fs/parent p))
-    (inside! dir (fs/parent p))
-    (cond
-      (= :delete action)
-      (when (fs/exists? p {:nofollow-links true})
-        (fs/delete-tree p))
-
-      :else
+  (doseq [{:keys [path action content]} changes]
+    (if (= :delete action)
+      (let [p (within bfs/resolve-within dir path)]
+        (when (fs/exists? p {:nofollow-links true})
+          (fs/delete-tree p)))
       ;; the rename of atomic-write! replaces a regular file or a symbolic
       ;; link at the path without following the link, so the path always
       ;; holds either the old file or the new one; a directory cannot be
       ;; renamed over and is removed first. A regular file's mode is set on
       ;; the staged file before the rename, so an executable script never
       ;; shows without its executable bits.
-      (do (when (fs/directory? p {:nofollow-links true})
-            (fs/delete-tree p))
-          (bfs/atomic-write! p content {:mode :keep})))))
+      (let [p (within bfs/create-parents-within! dir path)]
+        (when (fs/directory? p {:nofollow-links true})
+          (fs/delete-tree p))
+        (bfs/atomic-write! p content {:mode :keep})))))
 
 (defn- first-match
   "The 1-based line of the first match of `pattern` in `text` whose first
@@ -380,7 +406,9 @@
           (recur)
           (inc (count (filter #{\newline} (subs text 0 (.start m))))))))))
 
-(defn- glob-matches? [pattern path]
+(defn- glob-matches?
+  "Whether the relative `path` matches the glob `pattern`."
+  [pattern path]
   (.matches (.getPathMatcher (java.nio.file.FileSystems/getDefault) (str "glob:" pattern)) (fs/path path)))
 
 (defn gate-problems

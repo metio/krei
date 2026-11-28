@@ -2,14 +2,23 @@
 ;; SPDX-License-Identifier: CC0-1.0
 
 (ns krei.support
-  (:require [krei.git :as git]
-            [babashka.fs :as fs]
-            [babashka.process :as process]
+  (:require [babashka.fs :as fs]
+            [briko.git :as git]
             [clojure.string :as str]))
 
-(def ^:dynamic *root* nil)
+(def ^:dynamic *root*
+  "The directory of the running test, created and removed by `with-root`."
+  nil)
 
-(defn path [& parts]
+(def ^:dynamic *io*
+  "The io options of the running test (see krei.main/run): git reads only
+  the test's own config, from an environment that names nothing but it, and
+  may clone from local paths; gh is never run."
+  nil)
+
+(defn path
+  "The path of `parts` below the test's directory."
+  [& parts]
   (str (apply fs/path *root* parts)))
 
 (defn with-root
@@ -21,19 +30,22 @@
     (spit gitconfig "[user]\n\tname = krei\n\temail = krei@example.org\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n[advice]\n\tdetachedHead = false\n")
     (try
       (binding [*root* root
-                git/*environment* {"GIT_CONFIG_GLOBAL" gitconfig "GIT_CONFIG_NOSYSTEM" "1"}]
+                *io* {:git {:env {}
+                            :extra-env {"GIT_CONFIG_GLOBAL" gitconfig "GIT_CONFIG_NOSYSTEM" "1"}
+                            :allow-local? true}}]
         (f))
       (finally (fs/delete-tree root)))))
 
+(defn environment
+  "The variables the test's git calls add to the environment."
+  []
+  (get-in *io* [:git :extra-env]))
+
 (defn git
-  "Runs git in `dir` and returns its trimmed output, throwing on failure."
+  "Runs git in `dir` and returns its output without trailing whitespace,
+  throwing on failure."
   [dir & args]
-  (let [{:keys [exit out err]} (apply process/shell {:out :string :err :string :continue true :dir dir
-                                                     :extra-env git/*environment*}
-                                      "git" args)]
-    (when-not (zero? exit)
-      (throw (ex-info (str "git " (str/join " " args) ": " err) {})))
-    (str/trimr out)))
+  (str/trimr (git/git! (vec args) (-> (:git *io*) (dissoc :allow-local?) (assoc :dir (str dir))))))
 
 (defn commit!
   "Writes `files`, {relative-path content}, in `dir` and commits them."
@@ -56,6 +68,8 @@
     (git work "push" "--quiet" "origin" "main")
     {:url bare :work work}))
 
-(defn push! [{:keys [work]} message files]
+(defn push!
+  "Commits `files` to the work clone of `upstream` and pushes them to main."
+  [{:keys [work]} message files]
   (commit! work message files)
   (git work "push" "--quiet" "origin" "main"))

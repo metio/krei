@@ -2,71 +2,64 @@
 ;; SPDX-License-Identifier: CC0-1.0
 
 (ns krei.forge-test
-  (:require [babashka.fs :as fs]
+  (:require [briko.process.fake :as fake]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is use-fixtures]]
-            [krei.forge :as forge]
-            [krei.support :as support]))
-
-(use-fixtures :each support/with-root)
+            [clojure.test :refer [deftest is]]
+            [krei.forge :as forge]))
 
 (def ^:private repository
   {:host "github.com" :path "metio/aro" :default-branch "main"})
 
-(defn- stub!
-  "A gh stand-in that appends its arguments, one per line, to calls.log,
-  and then runs `script`."
-  [script]
-  (let [p (support/path "gh")]
-    (spit p (str "#!/bin/sh\nprintf '%s\\n' \"$@\" >> " (support/path "calls.log") "\necho -- >> "
-                 (support/path "calls.log") "\n" script "\n"))
-    (fs/set-posix-file-permissions p "rwx------")
-    p))
+(defn- problem
+  "The ex-info `f` throws, or nil."
+  [f]
+  (try (f) nil (catch clojure.lang.ExceptionInfo e e)))
 
-(defn- calls []
-  (let [log (support/path "calls.log")]
-    (if (fs/exists? log)
-      (->> (str/split (slurp log) #"(?m)^--\n") (mapv str/split-lines))
-      [])))
+(deftest only-github-hosts-are-supported
+  (is (forge/supported? repository))
+  (is (not (forge/supported? (assoc repository :host "gitlab.com")))))
 
 (deftest an-open-pull-request-is-reused
-  (binding [forge/*program* (stub! "echo https://github.com/metio/aro/pull/7")]
+  (let [runner (fake/runner [[#(= "gh" (first %)) {:out "https://github.com/metio/aro/pull/7\n"}]])]
     (is (= ["https://github.com/metio/aro/pull/7" false]
-           (forge/ensure-pull-request! repository "krei/sync" "title" "body")))
-    (is (= [["pr" "list" "--repo" "github.com/metio/aro" "--head" "krei/sync" "--state" "open"
+           (forge/ensure-pull-request! {:runner runner} repository "krei/sync" "title" "body")))
+    (is (= [["gh" "pr" "list" "--repo" "github.com/metio/aro" "--head" "krei/sync" "--state" "open"
              "--json" "url" "--jq" ".[0].url // empty"]]
-           (calls)))))
+           (map :argv (fake/calls runner))))
+    (is (= forge/timeout-ms (:timeout-ms (:opts (first (fake/calls runner))))))))
 
 (deftest a-missing-pull-request-is-opened
-  (binding [forge/*program* (stub! (str "case \"$2\" in create) echo 'Creating pull request'; "
-                                        "echo https://github.com/metio/aro/pull/8;; esac"))]
+  (let [runner (fake/runner [[#(= "list" (nth % 2)) {:out "\n"}]
+                             [#(= "create" (nth % 2)) {:out "Creating pull request\nhttps://github.com/metio/aro/pull/8\n"}]])]
     (is (= ["https://github.com/metio/aro/pull/8" true]
-           (forge/ensure-pull-request! repository "krei/sync" "title" "a body\nwith lines")))
-    (is (= ["pr" "create" "--repo" "github.com/metio/aro" "--head" "krei/sync" "--base" "main"
-            "--title" "title" "--body" "a body" "with lines"]
-           (second (calls))))))
+           (forge/ensure-pull-request! {:runner runner} repository "krei/sync" "title" "a body\nwith lines")))
+    (is (= ["gh" "pr" "create" "--repo" "github.com/metio/aro" "--head" "krei/sync" "--base" "main"
+            "--title" "title" "--body" "a body\nwith lines"]
+           (:argv (second (fake/calls runner)))))))
 
 (deftest a-failing-gh-is-a-forge-problem-with-the-first-line-of-its-error
-  (binding [forge/*program* (stub! "echo 'gh: not logged in' >&2; echo 'run gh auth login' >&2; exit 4")]
-    (let [e (try (forge/open-pull-request repository "krei/sync") nil
-                 (catch clojure.lang.ExceptionInfo e e))]
-      (is (= :forge (:krei/problem (ex-data e))))
-      (is (= "gh: not logged in" (:reason (ex-data e))))
-      (is (str/includes? (ex-message e) "run gh auth login")))))
+  (let [runner (fake/runner [[#(= "gh" (first %)) {:exit 4 :err "gh: not logged in\nrun gh auth login\n"}]])
+        e (problem #(forge/open-pull-request {:runner runner} repository "krei/sync"))]
+    (is (= :forge (:krei/problem (ex-data e))))
+    (is (= "gh: not logged in" (:reason (ex-data e))))
+    (is (= "gh pr list: gh: not logged in run gh auth login" (ex-message e))
+        "the message names the subcommand, not the title or body, on one line")))
+
+(deftest gh-output-is-shown-printable
+  (let [runner (fake/runner [[#(= "gh" (first %)) {:exit 1 :err "\u001b[2Jbad​token\n"}]])
+        e (problem #(forge/open-pull-request {:runner runner} repository "krei/sync"))]
+    (is (= "bad\\u200Btoken" (:reason (ex-data e))))
+    (is (not (str/includes? (ex-message e) "\u001b")))))
 
 (deftest a-gh-that-overruns-its-deadline-is-a-forge-problem
-  (with-redefs [forge/timeout-ms 300]
-    (binding [forge/*program* (stub! "sleep 30")]
-      (let [started (System/nanoTime)
-            e (try (forge/open-pull-request repository "krei/sync") nil
-                   (catch clojure.lang.ExceptionInfo e e))]
-        (is (= :forge (:krei/problem (ex-data e))))
-        (is (= "gh did not finish within 300 ms" (:reason (ex-data e))))
-        (is (< (- (System/nanoTime) started) 10000000000) "the stand-in was killed, not waited for")))))
+  (let [runner (fake/runner [[#(= "gh" (first %)) (fake/timed-out)]])
+        e (problem #(forge/open-pull-request {:runner runner :timeout-ms 300} repository "krei/sync"))]
+    (is (= :forge (:krei/problem (ex-data e))))
+    (is (= "gh did not finish within 300 ms" (:reason (ex-data e))))
+    (is (= 300 (:timeout-ms (:opts (first (fake/calls runner))))))))
 
 (deftest a-missing-gh-is-a-forge-problem
-  (binding [forge/*program* (support/path "no-such-gh")]
-    (let [e (try (forge/open-pull-request repository "krei/sync") nil
-                 (catch clojure.lang.ExceptionInfo e e))]
-      (is (= :forge (:krei/problem (ex-data e))))
-      (is (str/starts-with? (:reason (ex-data e)) "could not run the program")))))
+  (let [runner (fake/runner [[#(= "gh" (first %)) (fake/not-launched)]])
+        e (problem #(forge/open-pull-request {:runner runner} repository "krei/sync"))]
+    (is (= :forge (:krei/problem (ex-data e))))
+    (is (str/starts-with? (:reason (ex-data e)) "could not run the program"))))

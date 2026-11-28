@@ -2,7 +2,10 @@
 ;; SPDX-License-Identifier: CC0-1.0
 
 (ns krei.main
-  (:require [babashka.cli :as cli]
+  "The krei command line."
+  (:require [briko.cli :as cli]
+            [briko.concurrent :as concurrent]
+            [briko.text :as text]
             [clojure.string :as str]
             [krei.calendar :as calendar]
             [krei.config :as config]
@@ -10,47 +13,78 @@
             [krei.plan :as plan]
             [krei.rules :as rules]))
 
+(def ^:private spec
+  "The command line: its commands and options, read by `parse` and listed
+  by the help text. An option the spec does not name is refused: an ignored
+  --dry-run would run the real sync, and a mistyped --config the default
+  config."
+  {:usage "krei [OPTIONS] COMMAND [REPOSITORY…]"
+   :commands [{:name "rules" :desc "List the configured rules"}
+              {:name "list" :desc "List the managed repositories"}
+              {:name "plan" :desc "Show what each repository needs to follow its rules"}
+              {:name "check" :desc "Like plan, exiting non-zero when anything differs"}
+              {:name "sync" :desc "Commit the changes onto a branch, push it and open a pull request"}
+              {:name "apply" :usage "apply DIR REPOSITORY" :desc "Write the changes of one REPOSITORY into the working tree DIR"}]
+   :options [{:name :config :ref "FILE" :desc "The config file, $XDG_CONFIG_HOME/krei/config.edn by default"}
+             {:name :jobs :ref "N" :default 1 :coerce #(let [n (parse-long %)] (when (and n (pos? n)) n))
+              :desc "How many repositories plan, check and sync work on at once"}
+             {:name :help :aliases [:h] :coerce :boolean :desc "Show this help"}]
+   :notes "REPOSITORY is a repository name or a glob over host/path ids, such as github.com/metio/*. Without one, every managed repository is used."})
+
 (def usage
-  "Usage: krei [--config FILE] COMMAND [REPOSITORY…]
+  "The help text of the command line."
+  (cli/help spec))
 
-Commands:
-  rules   List the configured rules
-  list    List the managed repositories
-  plan    Show what each repository needs to follow its rules
-  check   Like plan, exiting non-zero when anything differs
-  sync    Commit the changes onto a branch, push it and open a pull request
-  apply   Write the changes of one REPOSITORY into the working tree DIR:
-          krei apply DIR REPOSITORY
+(def ^:private output-lock
+  "Held while a line is printed, so lines of repositories worked on at once
+  never mix."
+  (Object.))
 
-REPOSITORY is a repository name or a glob over host/path ids, such as
-github.com/metio/*. Without one, every managed repository is used.
+(defn- emit
+  "Prints the line `s` to `stream`."
+  [stream s]
+  (locking output-lock
+    (binding [*out* stream] (println s))))
 
-The config defaults to $XDG_CONFIG_HOME/krei/config.edn.")
+(defn- say
+  "Prints `prefix` and `parts` as one line to `stream`. The parts can name
+  files and errors of a managed repository, so they are made printable:
+  escape sequences removed, line breaks turned into spaces and hidden code
+  points shown."
+  [stream prefix parts]
+  (emit stream (str prefix " " (text/printable (str/join parts)))))
 
-(defn- ok [& parts] (println (str "[OK] " (str/join parts))))
-(defn- skipped [& parts] (println (str "[SKIP] " (str/join parts))))
-(defn- drift [& parts] (println (str "[DRIFT] " (str/join parts))))
-(defn- error [& parts] (binding [*out* *err*] (println (str "[ERROR] " (str/join parts)))))
+(defn- ok "Reports a success." [& parts] (say *out* "[OK]" parts))
+(defn- skipped "Reports work left undone." [& parts] (say *out* "[SKIP]" parts))
+(defn- drift "Reports a difference from the rules." [& parts] (say *out* "[DRIFT]" parts))
+(defn- error "Reports a failure on stderr." [& parts] (say *err* "[ERROR]" parts))
 
 (defn- each-repository
-  "Calls `f` with every selected repository, reporting failures and going on
-  with the next one. Returns the results, :error for failed repositories."
-  [repositories f]
-  (doall
-   (for [repository repositories]
+  "Calls `f` with every selected repository, at most `jobs` at once,
+  reporting failures and going on with the next one. Returns the results
+  in the order of `repositories`, :error for failed repositories."
+  [jobs repositories f]
+  (concurrent/map-all
+   (fn [repository]
      (try
        (f repository)
        ;; any failure, a file a contributor of this repository committed or
        ;; a tool missing on this machine, is this repository's alone
        (catch Exception e
          (error (:id repository) ": " (or (ex-message e) (.getName (class e))))
-         :error)))))
+         :error)))
+   repositories
+   {:parallelism jobs}))
 
-(defn- plan! [config repositories rules]
+(defn- plan!
+  "Reports what each of `repositories` needs to follow `rules`. Returns
+  :in-sync, :drift or :error for each."
+  [{:keys [io jobs]} config repositories rules]
   (each-repository
+   jobs
    repositories
    (fn [repository]
-     (let [{:keys [changes violations]} (plan/inspect config rules repository)]
+     (let [{:keys [changes violations]} (plan/inspect io config rules repository)]
        (if (and (empty? changes) (empty? violations))
          (ok (:id repository) " follows its rules")
          (do (doseq [change changes]
@@ -59,15 +93,20 @@ The config defaults to $XDG_CONFIG_HOME/krei/config.edn.")
                (drift (:id repository) ": " (plan/violation v)))))
        (if (and (empty? changes) (empty? violations)) :in-sync :drift)))))
 
-(defn- sync-all! [config repositories rules]
+(defn- sync-all!
+  "Proposes the changes each of `repositories` needs to follow `rules`, and
+  reports what was pushed and opened. Returns the status of each, :error
+  for a failed one."
+  [{:keys [io jobs]} config repositories rules]
   (each-repository
+   jobs
    repositories
    (fn [repository]
      (let [id (:id repository)
-           inspection (plan/inspect config rules repository)
+           inspection (plan/inspect io config rules repository)
            _ (doseq [v (:violations inspection)]
                (drift id ": " (plan/violation v) "; fix it by hand"))
-           {:keys [status pushed? pull-request opened? reason]} (plan/sync! config inspection)
+           {:keys [status pushed? pull-request opened? reason]} (plan/sync! io config inspection)
            by-hand (str "; open a pull request for it by hand" (when reason (str " (" reason ")")))]
        (case status
          :in-sync (ok id " follows its rules")
@@ -81,11 +120,15 @@ The config defaults to $XDG_CONFIG_HOME/krei/config.edn.")
                      :else (skipped id ": " pull-request " already holds these changes")))
        status))))
 
-(defn- apply! [config repositories rules dir]
+(defn- apply!
+  "Writes the changes the one repository of `repositories` needs into the
+  working tree `dir`, and reports them."
+  [config repositories rules dir]
   (cond
     (nil? dir) (do (error "apply needs a working tree: krei apply DIR REPOSITORY") [:error])
     (not= 1 (count repositories)) (do (error "apply needs exactly one repository, got " (count repositories)) [:error])
     :else (each-repository
+           1
            repositories
            (fn [repository]
              (let [changes (plan/apply-into! config rules repository dir)]
@@ -95,14 +138,18 @@ The config defaults to $XDG_CONFIG_HOME/krei/config.edn.")
                    (ok (:id repository) ": " (plan/describe change))))
                :applied)))))
 
-(defn- list! [repositories]
+(defn- list!
+  "Lists `repositories` with their default branches."
+  [repositories]
   (doseq [{:keys [id default-branch]} repositories]
-    (println (str id " " default-branch)))
+    (emit *out* (text/printable (str id " " default-branch))))
   [])
 
-(defn- rules! [rules]
+(defn- rules!
+  "Lists `rules` with their descriptions."
+  [rules]
   (doseq [{:keys [id doc]} rules]
-    (println (str (name id) (when doc (str "  " doc)))))
+    (emit *out* (str (text/printable (name id)) (when doc (str "  " (text/printable doc))))))
   [])
 
 (defn- unmatched
@@ -112,46 +159,52 @@ The config defaults to $XDG_CONFIG_HOME/krei/config.edn.")
         :when (not-any? #(inventory/matches? f %) repositories)]
     (do (error "no managed repository matches " f) :error)))
 
-(def ^:private spec
-  {:config {:desc "The config file"}
-   :help {:coerce :boolean :alias :h}})
-
 (defn parse
-  "{:args :opts} of `argv`, refusing an option the spec does not name: an
-  ignored --dry-run would run the real sync, and a mistyped --config the
-  default config."
+  "{:command :args :opts} of `argv`, read by `spec`. Refuses an option the
+  spec does not name, an unknown command and an option given twice."
   [argv]
-  (cli/parse-args argv {:spec spec :restrict true}))
+  (cli/parse argv spec))
+
+(def default-io
+  "The programs krei runs: git and gh on this host, deciding from the
+  process environment."
+  {:git {} :gh {}})
 
 (defn run
-  "Runs the command `argv` names and returns the process exit code."
-  [argv]
-  (try
-    (let [{:keys [args opts]} (parse argv)
-          [command & filters] args
-          [dir filters] (if (= "apply" command) [(first filters) (rest filters)] [nil filters])]
-      (if (or (:help opts) (nil? command))
-        (do (println usage) 0)
-        (let [config (config/load-config (or (:config opts) (config/default-path)))
-              rules (delay (rules/load-rules config))
-              inventory (delay (inventory/read-inventory (:inventory config)))
-              repositories (delay (inventory/select config @inventory filters))
-              planned (delay (assoc config :calendar (calendar/calendar config (inventory/select config @inventory nil))))
-              results (case command
-                        "rules" (rules! @rules)
-                        "list" (list! @repositories)
-                        "plan" (plan! @planned @repositories @rules)
-                        "check" (plan! @planned @repositories @rules)
-                        "sync" (sync-all! @planned @repositories @rules)
-                        "apply" (apply! @planned @repositories @rules dir)
-                        (do (error "unknown command " command) (println usage) [:error]))
-              results (concat (when (realized? repositories) (unmatched @repositories filters)) results)
-              failed? (some #{:error} results)
-              drifted? (and (= "check" command) (some #{:drift} results))]
-          (if (or failed? drifted?) 1 0))))
-    (catch clojure.lang.ExceptionInfo e
-      (error (ex-message e))
-      1)))
+  "Runs the command `argv` names and returns the process exit code. `io`
+  holds the options of the git calls under :git (see krei.git) and of the
+  gh calls under :gh (see krei.forge), `default-io` when absent."
+  ([argv] (run argv default-io))
+  ([argv io]
+   (try
+     (let [{:keys [command args opts]} (parse argv)
+           [dir filters] (if (= "apply" command) [(first args) (rest args)] [nil args])
+           context {:io io :jobs (:jobs opts)}]
+       (if (or (:help opts) (nil? command))
+         (do (print usage) (flush) 0)
+         (let [config (config/load-config (or (:config opts) (config/default-path)))
+               rules (delay (rules/load-rules config))
+               inventory (delay (inventory/read-inventory (:inventory config)))
+               repositories (delay (inventory/select config @inventory filters))
+               planned (delay (assoc config :calendar (calendar/calendar config (inventory/select config @inventory nil))))
+               results (case command
+                         "rules" (rules! @rules)
+                         "list" (list! @repositories)
+                         ("plan" "check") (plan! context @planned @repositories @rules)
+                         "sync" (sync-all! context @planned @repositories @rules)
+                         "apply" (apply! @planned @repositories @rules dir))
+               results (concat (when (realized? repositories) (unmatched @repositories filters)) results)
+               failed? (some #{:error} results)
+               drifted? (and (= "check" command) (some #{:drift} results))]
+           (if (or failed? drifted?) 1 0))))
+     (catch clojure.lang.ExceptionInfo e
+       (error (ex-message e))
+       (when (cli/refusal-types (:type (ex-data e)))
+         (print usage)
+         (flush))
+       1))))
 
-(defn -main [& argv]
+(defn -main
+  "Runs krei with the command line `argv` and exits with its code."
+  [& argv]
   (System/exit (run argv)))

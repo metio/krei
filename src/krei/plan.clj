@@ -12,10 +12,11 @@
 
 (defn inspect
   "The changes `repository` needs for `rules` to hold on its default branch:
-  {:repository :dir :changes}."
-  [config rules repository]
+  {:repository :dir :changes :violations}. `io` holds the options of the git
+  calls under :git (see krei.git)."
+  [io config rules repository]
   (let [dir (git/cache-dir (:cache config) repository)]
-    (git/checkout! dir repository)
+    (git/checkout! (:git io) dir repository)
     (let [facts (facts/facts config repository dir)
           changes (rules/changes rules dir facts)]
       {:repository repository
@@ -32,36 +33,37 @@
     (rules/apply! dir changes)
     changes))
 
-(defn violation [{:keys [rule message]}]
+(defn violation
+  "The line reporting the violation of a rule."
+  [{:keys [rule message]}]
   (str message " (" (name rule) ")"))
 
-(defn describe [{:keys [action path rule]}]
+(defn describe
+  "The line describing a planned change."
+  [{:keys [action path rule]}]
   (str (name action) " " path " (" (name rule) ")"))
 
-(defn- body [changes]
+(defn- body
+  "The pull request body listing `changes`."
+  [changes]
   (str/join "\n" (map #(str "- " (describe %)) changes)))
-
-(def ^:dynamic *forge*
-  "How pull requests are opened: {:supported? :ensure!}."
-  {:supported? forge/supported?
-   :ensure! forge/ensure-pull-request!})
 
 (defn sync!
   "Commits the changes of `inspection` onto the krei branch, pushes it, and
   opens a pull request for it where the host supports one. Returns
   {:status :pushed?, :pull-request, :opened?}; :status is :in-sync when there
   is nothing to change, and :pushed without a pull request, with the forge's
-  :reason when opening one failed."
-  [{:keys [branch message signoff]} {:keys [repository dir changes]}]
+  :reason when opening one failed. `io` holds the options of the git calls
+  under :git (see krei.git) and of the gh calls under :gh (see krei.forge)."
+  [io {:keys [branch message signoff]} {:keys [repository dir changes]}]
   (if (empty? changes)
     {:status :in-sync}
     (do (rules/apply! dir changes)
-        (git/commit! dir branch (str message "\n\n" (body changes)) signoff (map :path changes))
-        (let [pushed? (git/publish! dir branch)
-              {:keys [supported? ensure!]} *forge*]
-          (if (supported? repository)
+        (git/commit! (:git io) dir branch (str message "\n\n" (body changes)) signoff (map :path changes))
+        (let [pushed? (git/publish! (:git io) dir branch)]
+          (if (forge/supported? repository)
             (try
-              (let [[url opened?] (ensure! repository branch message (body changes))]
+              (let [[url opened?] (forge/ensure-pull-request! (:gh io) repository branch message (body changes))]
                 {:status :proposed :pushed? pushed? :pull-request url :opened? opened?})
               (catch clojure.lang.ExceptionInfo e
                 (if (= :forge (:krei/problem (ex-data e)))

@@ -26,7 +26,6 @@
             [krei.calendar :as calendar]
             [krei.config :as config]
             [krei.facts :as facts]
-            [krei.git :as git]
             [krei.inventory :as inventory]
             [krei.rules :as rules]
             [krei.support :as support]))
@@ -52,7 +51,10 @@
                  ".krei.edn" (pr-str {:skip [:license :editorconfig :readme-mirrors :golden-notice
                                              :golden-script :golden-dir :golden-expect]})}})
 
-(defn- write-tree! [dir files]
+(defn- write-tree!
+  "Writes `files` below `dir`, each a string, [:exec string] or
+  [:link target]."
+  [dir files]
   (doseq [[file content] files
           :let [p (fs/path dir file)]]
     (fs/create-dirs (fs/parent p))
@@ -63,7 +65,9 @@
           :link (fs/create-sym-link p value)))
       (spit (str p) content))))
 
-(defn- remote [path]
+(defn- remote
+  "The bare clone serving the scenario repository at `path`."
+  [path]
   (support/path "remotes" path))
 
 (defn- scenario!
@@ -92,8 +96,11 @@
     (doseq [f (fs/list-dir (fs/path golden "rules"))]
       (fs/copy f (fs/path rules (fs/file-name f))))))
 
-(defn- environment []
-  (merge git/*environment*
+(defn- environment
+  "The variables the krei subprocess runs with: the test's git config, and
+  HOME and the XDG directories below the test's directory."
+  []
+  (merge (support/environment)
          {"HOME" (support/path "home")
           "XDG_CONFIG_HOME" (support/path "config")
           "XDG_STATE_HOME" (support/path "state")
@@ -127,7 +134,9 @@
                   :exec? (contains? (fs/posix-file-permissions p) java.nio.file.attribute.PosixFilePermission/OWNER_EXECUTE)
                   :content (slurp (str p))})])))
 
-(defn- remote-branch [path branch]
+(defn- remote-branch
+  "The commit message and files of `branch` in the bare clone of `path`."
+  [path branch]
   (let [git-dir (remote path)]
     {:message (support/git support/*root* "--git-dir" git-dir "log" "-1" "--format=%B" branch)
      :files (str/split-lines (support/git support/*root* "--git-dir" git-dir "ls-tree" "-r" branch))}))
@@ -161,7 +170,10 @@
       :rules loaded
       :repositories per-repository})))
 
-(defn- run-scenario []
+(defn- run-scenario
+  "Everything the golden scenario records: what the namespaces read and
+  plan, the output of each command, and the trees apply and sync leave."
+  []
   (scenario!)
   (let [before (in-process)
         commands {:rules (krei "rules")

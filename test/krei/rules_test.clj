@@ -9,7 +9,9 @@
 
 (use-fixtures :each support/with-root)
 
-(defn- repo [files]
+(defn- repo
+  "A directory holding `files`, {relative-path content}."
+  [files]
   (let [dir (support/path "repo")]
     (fs/create-dirs dir)
     (doseq [[file content] files]
@@ -17,7 +19,9 @@
       (spit (str (fs/path dir file)) content))
     dir))
 
-(defn- summary [changes]
+(defn- summary
+  "[action path rule] of each of `changes`."
+  [changes]
   (map (juxt :action :path :rule) changes))
 
 (def license (rules/load-rule [] :license))
@@ -104,12 +108,35 @@
                               (rules/apply! dir [{:path "docs/new/x.md" :action :create :content (.getBytes "x")}])))
         (is (not (fs/exists? (support/path "outside" "new"))))))))
 
+(deftest paths-are-normalised
+  (is (= "docs/x.md" (rules/relative-path "./docs//x.md/")))
+  (is (= [[:create "docs/x.md" :docs]]
+         (summary (rules/changes [{:id :docs :files {"./docs/x.md" {:text "x"}}}] (repo {}) {}))))
+  (doseq [path ["." "./" "a/.git/b" "a\u0000b"]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"leaves the repository" (rules/relative-path path)) path)))
+
+(deftest a-symlinked-directory-inside-the-repository-is-not-followed
+  (let [dir (repo {"real/LICENSES/0BSD.txt" "zero" "real/x.md" "old"})]
+    (fs/create-sym-link (fs/path dir "docs") "real")
+    (testing "a file behind it is no file of the checkout"
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no file docs/LICENSES/0BSD.txt to copy"
+                            (rules/changes [{:id :c :files {"LICENSE" {:copy "docs/LICENSES/0BSD.txt"}}}] dir {}))))
+    (testing "nothing is written or deleted through it"
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"leaves the repository"
+                            (rules/apply! dir [{:path "docs/x.md" :action :update :content (.getBytes "new")}])))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"leaves the repository"
+                            (rules/apply! dir [{:path "docs/x.md" :action :delete}])))
+      (is (= "old" (slurp (str (fs/path dir "real" "x.md"))))))))
+
 (deftest unknown-rules-and-file-specs-are-errors
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no rule nope" (rules/load-rule [] :nope)))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"unknown file"
                         (rules/changes [{:id :odd :files {"x" {:link "y"}}}] (repo {}) {}))))
 
-(defn- rule-in [dir id rule files]
+(defn- rule-in
+  "Writes `rule` as the rule `id`, and the `files` beside it, into the rule
+  directory `dir` below the test's directory, and loads it."
+  [dir id rule files]
   (let [rules (support/path dir)]
     (fs/create-dirs rules)
     (spit (str (fs/path rules (str (name id) ".edn"))) (pr-str rule))

@@ -53,6 +53,23 @@
   [cache {:keys [host path]}]
   (str (fs/path cache host path)))
 
+(defn- rev
+  "The object id `spec` names in the checkout at `dir`, or nil when it
+  names none. Runs briko.git/rev, which passes `spec` after
+  --end-of-options and throws briko.git's ::failed for any failure other
+  than a missing object, so a broken repository is never read as an
+  absent revision."
+  [opts dir spec]
+  (git/rev dir spec (dissoc opts :allow-local?)))
+
+(defn- rev!
+  "The object id `spec`, one of krei's own revisions such as HEAD^, names
+  in the checkout at `dir`. Throws when it names none, since krei only asks
+  for revisions a checkout it made always has."
+  [opts dir spec]
+  (or (rev opts dir spec)
+      (throw (ex-info (str "the checkout at " dir " has no " spec) {:spec spec}))))
+
 (defn checkout!
   "A clean checkout of the default branch of `repository` at `dir`, cloned
   on first use and fetched afterwards. Returns the commit checked out."
@@ -64,14 +81,7 @@
   (let [start (str "origin/" default-branch)]
     (git! opts dir "checkout" "--quiet" "--force" "--detach" start)
     (git! opts dir "clean" "--quiet" "--force" "-d" "-x")
-    (git! opts dir "rev-parse" "HEAD")))
-
-(defn- remote-rev
-  "The object `suffix` names on origin's `branch`, such as its tree for
-  ^{tree}, or nil when origin has no such branch."
-  [opts dir branch suffix]
-  (let [{:keys [exit out]} (git opts dir "rev-parse" "--verify" "--quiet" (str "refs/remotes/origin/" branch suffix))]
-    (when (zero? exit) (str/trim out))))
+    (rev! opts dir "HEAD")))
 
 (defn commit!
   "Commits the files `paths` of the checkout at `dir` onto `branch`, started
@@ -90,8 +100,8 @@
   nothing was pushed. A branch on an older base is pushed even with the same
   files, since it could not be fast-forwarded onto the default branch."
   [opts dir branch]
-  (if (and (= (remote-rev opts dir branch "^{tree}") (git! opts dir "rev-parse" "HEAD^{tree}"))
-           (= (remote-rev opts dir branch "^") (git! opts dir "rev-parse" "HEAD^")))
+  (if (and (= (rev opts dir (str "refs/remotes/origin/" branch "^{tree}")) (rev! opts dir "HEAD^{tree}"))
+           (= (rev opts dir (str "refs/remotes/origin/" branch "^")) (rev! opts dir "HEAD^")))
     false
     (do (git! opts dir "push" "--quiet" "--force" "origin" (str "HEAD:refs/heads/" (git/operand branch)))
         true)))

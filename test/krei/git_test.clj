@@ -12,9 +12,15 @@
 (use-fixtures :each support/with-root)
 
 (defn- subcommand?
-  "A matcher for git calls running `sub`."
+  "A matcher for git calls running `sub`, directly or after `-C dir` as
+  briko.git's queries do."
   [sub]
-  #(and (= "git" (first %)) (= sub (second %))))
+  #(and (= "git" (first %))
+        (= sub (if (= "-C" (second %)) (nth % 3 nil) (second %)))))
+
+(def ^:private head-id "1111111111111111111111111111111111111111")
+(def ^:private tree-id "2222222222222222222222222222222222222222")
+(def ^:private base-id "3333333333333333333333333333333333333333")
 
 (defn- runner
   "A fake runner answering git with `rules` first. briko.git's lookup of
@@ -35,13 +41,13 @@
   {:host "github.com" :path "metio/aro" :default-branch "main"})
 
 (deftest checkout-clones-on-first-use
-  (let [r (runner [(subcommand? "rev-parse") {:out "abc123\n"}])
+  (let [r (runner [(subcommand? "rev-parse") {:out (str head-id "\n")}])
         dir (support/path "cache" "github.com" "metio" "aro")]
-    (is (= "abc123" (git/checkout! {:runner r :env {}} dir repository)))
+    (is (= head-id (git/checkout! {:runner r :env {}} dir repository)))
     (is (= [["git" "clone" "--quiet" "--no-checkout" "--" "github.com:metio/aro" dir]
             ["git" "checkout" "--quiet" "--force" "--detach" "origin/main"]
             ["git" "clean" "--quiet" "--force" "-d" "-x"]
-            ["git" "rev-parse" "HEAD"]]
+            ["git" "-C" dir "rev-parse" "--verify" "--quiet" "--end-of-options" "HEAD"]]
            (argvs r)))
     (let [clone (first (remove #(= "config" (second (:argv %))) (fake/calls r)))]
       (is (= (support/path "cache" "github.com" "metio") (:dir (:opts clone))) "the clone runs in the parent")
@@ -49,7 +55,7 @@
       (is (= "ssh -o BatchMode=yes" (get-in clone [:opts :extra-env "GIT_SSH_COMMAND"]))))))
 
 (deftest checkout-fetches-an-existing-clone
-  (let [r (runner)
+  (let [r (runner [(subcommand? "rev-parse") {:out (str head-id "\n")}])
         dir (support/path "aro")]
     (fs/create-dirs (fs/path dir ".git"))
     (git/checkout! {:runner r :env {}} dir repository)
@@ -82,13 +88,41 @@
                  (git/commit! {:runner r :env {}} support/*root* "--upload-pack=x" "m" false ["a"])))
     (is (= [] (argvs r)) "nothing ran")))
 
+(defn- answer
+  "The fake answer of rev-parse for the revision ending argv: `remote` for
+  origin's branch, the same ids for HEAD."
+  [remote]
+  (fn [argv _]
+    (let [spec (last argv)]
+      (if (and (str/starts-with? spec "refs/remotes/origin/") (nil? remote))
+        {:exit 1}
+        {:out (str (if (str/ends-with? spec "^{tree}") tree-id base-id) "\n")}))))
+
 (deftest publish-pushes-only-what-origin-lacks
-  (let [same (runner [(subcommand? "rev-parse") (fn [argv _] {:out (if (str/ends-with? (last argv) "^{tree}") "tree\n" "base\n")})])]
+  (let [same (runner [(subcommand? "rev-parse") (answer :same)])]
     (is (false? (git/publish! {:runner same :env {}} support/*root* "krei/sync")))
-    (is (not-any? #(= "push" (second %)) (argvs same))))
-  (let [missing (runner [(subcommand? "rev-parse") (fn [argv _] (if (some #{"--verify"} argv) {:exit 1} {:out "x\n"}))])]
+    (is (not-any? #(= "push" (second %)) (argvs same)))
+    (is (some #(= ["git" "-C" support/*root* "rev-parse" "--verify" "--quiet" "--end-of-options"
+                   "refs/remotes/origin/krei/sync^{tree}"] %)
+              (argvs same))
+        "the revision follows --end-of-options"))
+  (let [missing (runner [(subcommand? "rev-parse") (answer nil)])]
     (is (true? (git/publish! {:runner missing :env {}} support/*root* "krei/sync")))
     (is (= ["git" "push" "--quiet" "--force" "origin" "HEAD:refs/heads/krei/sync"] (last (argvs missing))))))
+
+(deftest a-failing-lookup-is-not-read-as-a-missing-branch
+  (let [r (runner [(subcommand? "rev-parse") {:exit 128 :err "fatal: bad object\n"}])]
+    (is (= :briko.git/failed
+           (:type (ex-data (try (git/publish! {:runner r :env {}} support/*root* "krei/sync") nil
+                                (catch clojure.lang.ExceptionInfo e e))))))
+    (is (not-any? #(= "push" (second %)) (argvs r)) "nothing was pushed")))
+
+(deftest a-checkout-without-head-is-refused
+  (let [r (runner [(subcommand? "rev-parse") {:exit 1}])
+        dir (support/path "aro")]
+    (fs/create-dirs (fs/path dir ".git"))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"has no HEAD"
+                          (git/checkout! {:runner r :env {}} dir repository)))))
 
 (deftest a-failing-git-names-its-subcommand
   (let [r (runner [(subcommand? "fetch") {:exit 128 :err "fatal: could not read from remote\n"}])

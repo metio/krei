@@ -127,3 +127,52 @@
     (is (= "x" (remote-file upstream "krei/sync" "settings.local")))
     (is (str/blank? (support/git support/*root* "--git-dir" (:url upstream) "ls-tree" "--name-only" "krei/sync" ".golangci.yml"))
         "a deletion is staged as well")))
+
+(def ^:private pinned-rules
+  "A rule writing baseline.yml at the configured :ci pin, and one copying the
+  pin the workflows hold into warm-cache.yml."
+  [{:id :baseline :when [:ci]
+    :files {".github/workflows/baseline.yml" {:text "    uses: metio/ci/.github/workflows/baseline.yml@{{ci.ref}} # {{ci.version}}\n"}}}
+   {:id :warm :when [:ci-pin]
+    :files {".github/workflows/warm-cache.yml" {:text "    uses: metio/ci/.github/workflows/warm-cache.yml@{{ci-pin.ref}} # {{ci-pin.version}}\n"}}}])
+
+(def ^:private old-pin "1111111111111111111111111111111111111111")
+(def ^:private new-pin "2222222222222222222222222222222222222222")
+
+(defn- pinned-config
+  [config ci]
+  (assoc config :facts {"*" (cond-> {:pins {:ci-pin {:uses "metio/ci" :exclude [".github/workflows/warm-cache.yml"]}}}
+                              ci (assoc :ci ci))}))
+
+(defn- content-of [changes path]
+  (some #(when (= path (:path %)) (String. ^bytes (:content %) "UTF-8")) changes))
+
+(deftest a-copied-pin-follows-a-pin-another-rule-writes-in-the-same-run
+  (let [{:keys [io config repository]} (setup {".github/workflows/verify.yml" (str "      - uses: metio/ci/breto@" old-pin " # 2026.11.1\n")})
+        config (pinned-config config {:ref new-pin :version "2026.12.2"})
+        {:keys [changes]} (plan/inspect io config pinned-rules repository)]
+    (is (= (str "    uses: metio/ci/.github/workflows/warm-cache.yml@" new-pin " # 2026.12.2\n")
+           (content-of changes ".github/workflows/warm-cache.yml")))
+    (testing "apply follows the same pin"
+      (let [dir (support/path "work")]
+        (fs/create-dirs (fs/path dir ".github" "workflows"))
+        (spit (str dir "/.github/workflows/verify.yml") (str "      - uses: metio/ci/breto@" old-pin " # 2026.11.1\n"))
+        (plan/apply-into! config pinned-rules repository dir)
+        (is (= (str "    uses: metio/ci/.github/workflows/warm-cache.yml@" new-pin " # 2026.12.2\n")
+               (slurp (str dir "/.github/workflows/warm-cache.yml"))))))))
+
+(deftest a-copied-pin-moves-when-the-workflows-move-and-only-then
+  (let [{:keys [upstream io config repository]}
+        (setup {".github/workflows/verify.yml" (str "      - uses: metio/ci/breto@" old-pin " # 2026.11.1\n")
+                ".github/workflows/warm-cache.yml" (str "    uses: metio/ci/.github/workflows/warm-cache.yml@" old-pin " # 2026.11.1\n")})
+        config (pinned-config config nil)]
+    (is (empty? (:changes (plan/inspect io config pinned-rules repository))) "in line with the workflows")
+    (support/push! upstream "bump" {".github/workflows/verify.yml" (str "      - uses: metio/ci/breto@" new-pin " # 2026.12.2\n")})
+    (is (= [["update .github/workflows/warm-cache.yml (warm)"]
+            (str "    uses: metio/ci/.github/workflows/warm-cache.yml@" new-pin " # 2026.12.2\n")]
+           (let [{:keys [changes]} (plan/inspect io config pinned-rules repository)]
+             [(mapv plan/describe changes) (content-of changes ".github/workflows/warm-cache.yml")])))))
+
+(deftest no-pin-in-the-workflows-writes-no-copy
+  (let [{:keys [io config repository]} (setup {".github/workflows/verify.yml" "      - uses: metio/ci/breto@main\n"})]
+    (is (empty? (:changes (plan/inspect io (pinned-config config nil) pinned-rules repository))))))

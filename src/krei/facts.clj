@@ -15,6 +15,7 @@
             [clojure.string :as str]
             [clj-yaml.core :as yaml]
             [krei.inventory :as inventory]
+            [krei.pins :as pins]
             [selmer.filters :as filters]
             [selmer.parser :as selmer]
             [selmer.util :as selmer-util]))
@@ -145,18 +146,23 @@
 
 (defn facts
   "Every fact about `repository`, checked out at `dir`, under `config`, whose
-  :calendar holds the release slots."
-  [config repository dir]
+  :calendar holds the release slots. Each fact :pins names is the pin its
+  spec finds in the files of the checkout as `changes` leave them (see
+  krei.pins); a fact whose spec finds none keeps what the other sources
+  set."
+  ([config repository dir] (facts config repository dir nil))
+  ([config repository dir changes]
   ;; :license is the one license the checkout, the config and .krei.edn
   ;; agree on after merging, so a configured :licenses outranks a stale file
   ;; in LICENSES/; the inventory's guess stands only when they name none
   (let [stated (deep-merge (detect dir) (configured (:facts config) repository) (own dir))
+        stated (merge stated (pins/pins (:pins stated) (pins/view dir changes)))
         licenses (:licenses stated)
         license (or (:license stated) (when (= 1 (count licenses)) (first licenses)))]
     (-> (deep-merge (dissoc repository :url) stated)
         (cond-> license (assoc :license license))
         (scheduled (:calendar config))
-        derive-facts)))
+        derive-facts))))
 
 (defn- plain
   "`x` with every keyword value turned into its name, so templates print

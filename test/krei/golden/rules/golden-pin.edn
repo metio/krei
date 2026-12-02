@@ -1,0 +1,6 @@
+;; SPDX-FileCopyrightText: The krei Authors
+;; SPDX-License-Identifier: CC0-1.0
+
+{:doc "warm.yml calls the newest metio/ci release the workflows pin."
+ :when [:ci-pin]
+ :files {".github/workflows/warm.yml" {:text "    uses: metio/ci/.github/workflows/warm.yml@{{ci-pin.ref}} # {{ci-pin.version}}\n"}}}

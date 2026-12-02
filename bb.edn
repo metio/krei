@@ -4,8 +4,8 @@
 {:paths ["src" "resources"]
  ;; babashka resolves git deps through tools.deps, which needs a JDK once per
  ;; sha; babashka carries babashka.fs and babashka.process itself.
- :deps {io.github.metio/briko {:git/tag "2026.11.30141457"
-                              :git/sha "4ceebe8b0d33ea5708c8a5f5320d9b7b6350295b"}}
+ :deps {io.github.metio/briko {:git/tag "2026.12.1210038"
+                              :git/sha "215339ec91c22e8859094feb1928434b0c134797"}}
  :tasks
  {test {:doc "Runs all unit tests"
         :extra-paths ["test"]

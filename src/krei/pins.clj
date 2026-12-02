@@ -11,9 +11,12 @@
   names an action or reusable workflow by its repository and says which
   files to read; the fact is {:ref <commit> :version <release>} of its
   newest pin, so a file krei renders can follow the pins Renovate moves
-  elsewhere. Only a pin at a full 40-digit commit with a release in its
-  comment counts: a branch, a tag or a short commit is never copied, since
-  the copy would run whatever the name points to later."
+  elsewhere. An optional :at-least {:ref :version} is the oldest release
+  the fact may name, for a workflow that older releases do not have, and
+  the fact when the files pin none. Only a pin at a full 40-digit commit
+  with a release in its comment counts: a branch, a tag or a short commit
+  is never copied, since the copy would run whatever the name points to
+  later."
   (:require [babashka.fs :as fs]
             [briko.fs :as bfs]
             [clojure.string :as str]))
@@ -98,33 +101,44 @@
   (for [[_ _ ref comment] (re-seq (uses-pattern uses) text)]
     {:ref ref :comment comment}))
 
+(def ^:private commit #"[0-9a-f]{40}")
+
 (defn- check-spec!
-  "Throws the problem of a spec that names no action or holds a key of the
-  wrong type."
-  [fact {:keys [uses files exclude] :as spec}]
+  "Throws the problem of a spec that names no action, holds a key of the
+  wrong type, or an :at-least that is no release at a full commit."
+  [fact {:keys [uses files exclude at-least] :as spec}]
   (when-not (map? spec)
     (throw (problem (str "the pins spec " (name fact) " is no map"))))
   (when-not (and (string? uses) (re-matches #"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+" uses))
     (throw (problem (str "the pins spec " (name fact) " needs :uses naming an owner/repository, not " (pr-str uses)))))
   (doseq [[k v] {:files files :exclude exclude}
           :when (and (some? v) (not (and (sequential? v) (every? string? v))))]
-    (throw (problem (str "the " k " of the pins spec " (name fact) " is no list of globs")))))
+    (throw (problem (str "the " k " of the pins spec " (name fact) " is no list of globs"))))
+  (when (and (some? at-least)
+             (not (and (map? at-least)
+                       (string? (:ref at-least)) (re-matches commit (:ref at-least))
+                       (version (:version at-least)))))
+    (throw (problem (str "the :at-least of the pins spec " (name fact)
+                         " needs a :ref of 40 hex digits and a release as :version, not " (pr-str at-least))))))
 
 (defn pin
-  "The newest pin of the action or workflow the spec names among the files
-  of `view` it selects, as {:ref :version}, or nil when there is none. Only a
-  full 40-digit commit with a release in its comment counts. Two commits
-  under the newest release are a problem, since nothing tells which one the
-  release is."
-  [fact {:keys [uses files exclude] :as spec} {:keys [paths text]}]
+  "The newest of the pins of the action or workflow the spec names among the
+  files of `view` it selects and the spec's :at-least, as {:ref :version}, or
+  nil when there is none. Only a full 40-digit commit with a release in its
+  comment counts. Two commits under the newest release are a problem, since
+  nothing tells which one the release is."
+  [fact {:keys [uses files exclude at-least] :as spec} {:keys [paths text]}]
   (check-spec! fact spec)
   (let [excluded? (fn [path] (some #(glob-matches? % path) exclude))
-        pins (for [path (distinct (mapcat paths (or files default-files)))
-                   :when (not (excluded? path))
-                   {:keys [ref comment]} (occurrences uses (text path))
-                   :let [numbers (version comment)]
-                   :when (and numbers (re-matches #"[0-9a-f]{40}" ref))]
-               {:ref ref :version comment :numbers numbers :path path})]
+        found (for [path (distinct (mapcat paths (or files default-files)))
+                    :when (not (excluded? path))
+                    {:keys [ref comment]} (occurrences uses (text path))
+                    :let [numbers (version comment)]
+                    :when (and numbers (re-matches commit ref))]
+                {:ref ref :version comment :numbers numbers :path path})
+        pins (cond-> (vec found)
+               at-least (conj {:ref (:ref at-least) :version (:version at-least)
+                               :numbers (version (:version at-least)) :path (str "the :at-least of " (name fact))}))]
     (when (seq pins)
       (let [newest (reduce (fn [a b] (if (newer? (:numbers b) (:numbers a)) b a)) pins)
             same (filter #(= (:numbers newest) (:numbers %)) pins)

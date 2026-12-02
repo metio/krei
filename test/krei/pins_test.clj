@@ -150,3 +150,27 @@
     (testing "the repository may name its own spec"
       (spit (support/path ".krei.edn") "{:pins {:ci-pin {:uses \"metio/other\"}}}")
       (is (= fallback (:ci-pin (facts/facts config repository support/*root*)))))))
+
+(deftest at-least-is-the-oldest-release-the-fact-names
+  (let [floor {:ref other-sha :version "2026.12.1220427"}
+        with-floor (assoc spec :at-least floor)]
+    (testing "older pins in the workflows give the floor"
+      (workflows! {"verify.yml" (str "      - uses: metio/ci/breto@" old-sha " # 2026.11.29225659\n")})
+      (is (= floor (read-pin with-floor))))
+    (testing "no pin at all gives the floor"
+      (workflows! {"verify.yml" "jobs: {}\n"})
+      (is (= floor (read-pin with-floor))))
+    (testing "a newer pin in the workflows wins"
+      (workflows! {"verify.yml" (str "      - uses: metio/ci/breto@" new-sha " # 2026.12.2205642\n")})
+      (is (= {:ref new-sha :version "2026.12.2205642"} (read-pin with-floor))))
+    (testing "the floor's release at another commit is a problem"
+      (workflows! {"verify.yml" (str "      - uses: metio/ci/breto@" new-sha " # 2026.12.1220427\n")})
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"the :at-least of ci-pin" (read-pin with-floor))))
+    (testing "the floor itself is a release at a full commit"
+      (doseq [bad [{:ref "4c9199e" :version "2026.12.1220427"}
+                   {:ref other-sha :version "main"}
+                   {:ref other-sha}
+                   "2026.12.1220427"]]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"needs a :ref of 40 hex digits"
+                              (read-pin (assoc spec :at-least bad)))
+            (pr-str bad))))))

@@ -14,7 +14,8 @@
     :golden-notice
     :golden-script
     :golden-dir
-    :golden-expect],
+    :golden-expect
+    :golden-pin],
    :forks false,
    :facts
    {"*"
@@ -23,7 +24,10 @@
        :family-names "Lovelace",
        :email "ada@example.org",
        :old-emails ["ada@old.example.org"]}],
-     :support "none"},
+     :support "none",
+     :pins
+     {:ci-pin
+      {:uses "metio/ci", :exclude [".github/workflows/warm.yml"]}}},
     {:lifecycle "maintenance"} {:support "best effort"},
     "forge.invalid/metio/*" {:release {:cadence :monthly}},
     "forge.invalid/metio/krei"
@@ -143,7 +147,16 @@
     :when [:license],
     :expect {:license "CC0-1.0"},
     :dir "<root>/config/krei/rules",
-    :id :golden-expect}],
+    :id :golden-expect}
+   {:doc
+    "warm.yml calls the newest metio/ci release the workflows pin.",
+    :when [:ci-pin],
+    :files
+    {".github/workflows/warm.yml"
+     {:text
+      "    uses: metio/ci/.github/workflows/warm.yml@{{ci-pin.ref}} # {{ci-pin.version}}\n"}},
+    :dir "<root>/config/krei/rules",
+    :id :golden-pin}],
   :repositories
   {"forge.invalid/metio/aro"
    {:facts
@@ -157,6 +170,9 @@
        :family-names "Lovelace",
        :email "ada@example.org",
        :old-emails ["ada@old.example.org"]}],
+     :pins
+     {:ci-pin
+      {:uses "metio/ci", :exclude [".github/workflows/warm.yml"]}},
      :license "0BSD",
      :homepage "https://forge.invalid/metio/aro/",
      :support "community",
@@ -164,6 +180,9 @@
      :release {:cadence :monthly, :cron "27 14 2 * *"},
      :licenses ["0BSD"],
      :copyright "The aro Authors",
+     :ci-pin
+     {:ref "2222222222222222222222222222222222222222",
+      :version "2026.12.2"},
      :keywords ["git" "tmux"],
      :title "aro",
      :topics ["git" "tmux"],
@@ -211,7 +230,12 @@
      {:rule :golden-dir,
       :path "config",
       :content "replaced aro\n",
-      :action :update}],
+      :action :update}
+     {:rule :golden-pin,
+      :path ".github/workflows/warm.yml",
+      :content
+      "    uses: metio/ci/.github/workflows/warm.yml@2222222222222222222222222222222222222222 # 2026.12.2\n",
+      :action :create}],
     :violations
     [{:rule :golden-expect,
       :message "license is \"0BSD\", expected \"CC0-1.0\""}]},
@@ -224,6 +248,9 @@
        :family-names "Lovelace",
        :email "ada@example.org",
        :old-emails ["ada@old.example.org"]}],
+     :pins
+     {:ci-pin
+      {:uses "metio/ci", :exclude [".github/workflows/warm.yml"]}},
      :license "CC0-1.0",
      :homepage "https://forge.invalid/metio/blank/",
      :support "none",
@@ -277,6 +304,9 @@
        :family-names "Lovelace",
        :email "ada@example.org",
        :old-emails ["ada@old.example.org"]}],
+     :pins
+     {:ci-pin
+      {:uses "metio/ci", :exclude [".github/workflows/warm.yml"]}},
      :license "CC0-1.0",
      :homepage "https://forge.invalid/metio/krei/",
      :support "best effort",
@@ -310,7 +340,8 @@
       :golden-notice
       :golden-script
       :golden-dir
-      :golden-expect]},
+      :golden-expect
+      :golden-pin]},
     :changes [],
     :violations []}}},
  :commands
@@ -324,6 +355,7 @@
     "[DRIFT] forge.invalid/metio/aro: update run.sh (golden-script)"
     "[DRIFT] forge.invalid/metio/aro: delete .idea/workspace.xml (golden-dir)"
     "[DRIFT] forge.invalid/metio/aro: update config (golden-dir)"
+    "[DRIFT] forge.invalid/metio/aro: create .github/workflows/warm.yml (golden-pin)"
     "[DRIFT] forge.invalid/metio/aro: license is \"0BSD\", expected \"CC0-1.0\" (golden-expect)"
     "[DRIFT] forge.invalid/metio/blank: create LICENSE (license)"
     "[DRIFT] forge.invalid/metio/blank: create .editorconfig (editorconfig)"
@@ -357,7 +389,8 @@
     "golden-notice  NOTICE names the copyright holder, the release slot and the home page."
     "golden-script  run.sh calls the new command."
     "golden-dir  config is a file, and .idea is gone."
-    "golden-expect  The repository is licensed CC0-1.0."],
+    "golden-expect  The repository is licensed CC0-1.0."
+    "golden-pin  warm.yml calls the newest metio/ci release the workflows pin."],
    :err [""]},
   :list
   {:exit 0,
@@ -375,7 +408,8 @@
     "[OK] forge.invalid/metio/aro: update NOTICE (golden-notice)"
     "[OK] forge.invalid/metio/aro: update run.sh (golden-script)"
     "[OK] forge.invalid/metio/aro: delete .idea/workspace.xml (golden-dir)"
-    "[OK] forge.invalid/metio/aro: update config (golden-dir)"],
+    "[OK] forge.invalid/metio/aro: update config (golden-dir)"
+    "[OK] forge.invalid/metio/aro: create .github/workflows/warm.yml (golden-pin)"],
    :err [""]},
   :plan
   {:exit 0,
@@ -387,6 +421,7 @@
     "[DRIFT] forge.invalid/metio/aro: update run.sh (golden-script)"
     "[DRIFT] forge.invalid/metio/aro: delete .idea/workspace.xml (golden-dir)"
     "[DRIFT] forge.invalid/metio/aro: update config (golden-dir)"
+    "[DRIFT] forge.invalid/metio/aro: create .github/workflows/warm.yml (golden-pin)"
     "[DRIFT] forge.invalid/metio/aro: license is \"0BSD\", expected \"CC0-1.0\" (golden-expect)"
     "[DRIFT] forge.invalid/metio/blank: create LICENSE (license)"
     "[DRIFT] forge.invalid/metio/blank: create .editorconfig (editorconfig)"
@@ -408,6 +443,16 @@
    :exec? false,
    :content
    "# SPDX-FileCopyrightText: The aro Authors\n# SPDX-License-Identifier: 0BSD\n\n# top-most EditorConfig file\nroot = true\n\n# global rules for all files\n[*]\ncharset = utf-8\nindent_style = space\nindent_size = 4\ntrim_trailing_whitespace = true\ninsert_final_newline = true\n\n# Makefiles use tabs by convention\n[Makefile]\nindent_style = tab\n[*.mk]\nindent_style = tab\n"},
+  ".github/workflows/verify.yml"
+  {:type :file,
+   :exec? false,
+   :content
+   "jobs:\n  a:\n    steps:\n      - uses: metio/ci/breto@1111111111111111111111111111111111111111 # 2026.11.1\n      - uses: metio/ci/leaks@2222222222222222222222222222222222222222 # 2026.12.2\n      - uses: metio/ci/dco@main # 2099.1.1\n"},
+  ".github/workflows/warm.yml"
+  {:type :file,
+   :exec? false,
+   :content
+   "    uses: metio/ci/.github/workflows/warm.yml@2222222222222222222222222222222222222222 # 2026.12.2\n"},
   ".krei.edn"
   {:type :file,
    :exec? false,
@@ -431,9 +476,11 @@
  :synced
  {:aro
   {:message
-   "chore: align repository files with krei rules\n\n- create LICENSE (license)\n- create .editorconfig (editorconfig)\n- update README.md (readme-mirrors)\n- update NOTICE (golden-notice)\n- update run.sh (golden-script)\n- delete .idea/workspace.xml (golden-dir)\n- update config (golden-dir)\n\nSigned-off-by: krei <krei@example.org>",
+   "chore: align repository files with krei rules\n\n- create LICENSE (license)\n- create .editorconfig (editorconfig)\n- update README.md (readme-mirrors)\n- update NOTICE (golden-notice)\n- update run.sh (golden-script)\n- delete .idea/workspace.xml (golden-dir)\n- update config (golden-dir)\n- create .github/workflows/warm.yml (golden-pin)\n\nSigned-off-by: krei <krei@example.org>",
    :files
    ["100644 blob d17e3e078d9e2833c094dac3504bfddf30ce0644\t.editorconfig"
+    "100644 blob 2f0f4073f6f5cacd09a837d70172db1ca2a22e37\t.github/workflows/verify.yml"
+    "100644 blob 6ce6ec7077e2573f0cf95678460a8acc490a654e\t.github/workflows/warm.yml"
     "100644 blob a0ee15a2919eb1f7badb9e2893aa13bc163dff2c\t.krei.edn"
     "100644 blob 79711242a929b4f5166cbfb46423e424c559c9e4\tLICENSE"
     "100644 blob 79711242a929b4f5166cbfb46423e424c559c9e4\tLICENSES/0BSD.txt"

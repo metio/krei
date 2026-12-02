@@ -27,6 +27,7 @@
             [krei.config :as config]
             [krei.facts :as facts]
             [krei.inventory :as inventory]
+            [krei.plan :as plan]
             [krei.rules :as rules]
             [krei.support :as support]))
 
@@ -42,6 +43,10 @@
                 "run.sh" [:exec "#!/bin/sh\nold --flag\n"]
                 "NOTICE" [:link "README.md"]
                 "config/a.edn" "{}\n"
+                ".github/workflows/verify.yml" (str "jobs:\n  a:\n    steps:\n"
+                                                    "      - uses: metio/ci/breto@1111111111111111111111111111111111111111 # 2026.11.1\n"
+                                                    "      - uses: metio/ci/leaks@2222222222222222222222222222222222222222 # 2026.12.2\n"
+                                                    "      - uses: metio/ci/dco@main # 2099.1.1\n")
                 ".idea/workspace.xml" "<project/>\n"
                 ".krei.edn" ";; own facts\n{:support \"community\"}\n"}
    "metio/blank" {"LICENSES/CC0-1.0.txt" "CC0\n"
@@ -49,7 +54,7 @@
    "metio/krei" {"LICENSES/CC0-1.0.txt" "CC0\n"
                  "README.md" "# krei\n"
                  ".krei.edn" (pr-str {:skip [:license :editorconfig :readme-mirrors :golden-notice
-                                             :golden-script :golden-dir :golden-expect]})}})
+                                             :golden-script :golden-dir :golden-expect :golden-pin]})}})
 
 (defn- write-tree!
   "Writes `files` below `dir`, each a string, [:exec string] or
@@ -156,8 +161,7 @@
                              (for [{:keys [id path] :as repository} selected
                                    :let [dir (support/path "checkout" path)]]
                                (do (support/git support/*root* "clone" "--quiet" (remote path) dir)
-                                   (let [known (facts/facts config repository dir)
-                                         changes (rules/changes loaded dir known)]
+                                   (let [[known changes] (plan/settle config loaded repository dir)]
                                      [id {:facts known
                                           :changes (mapv #(update % :content (fn [c] (if (bytes? c) (String. ^bytes c "UTF-8") c)))
                                                          changes)

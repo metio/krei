@@ -10,6 +10,19 @@
             [krei.git :as git]
             [krei.rules :as rules]))
 
+(defn settle
+  "[facts changes] for `rules` on the checkout at `dir`. The pins of facts
+  are read again from the files as the changes leave them, and the changes
+  follow the facts once more when that moves a pin, so a file that copies a
+  pin agrees with a pin another rule writes in the same run."
+  [config rules repository dir]
+  (let [before (facts/facts config repository dir)
+        changes (rules/changes rules dir before)
+        after (facts/facts config repository dir changes)]
+    (if (= before after)
+      [before changes]
+      [after (rules/changes rules dir after)])))
+
 (defn inspect
   "The changes `repository` needs for `rules` to hold on its default branch:
   {:repository :dir :changes :violations}. `io` holds the options of the git
@@ -17,8 +30,7 @@
   [io config rules repository]
   (let [dir (git/cache-dir (:cache config) repository)]
     (git/checkout! (:git io) dir repository)
-    (let [facts (facts/facts config repository dir)
-          changes (rules/changes rules dir facts)]
+    (let [[facts changes] (settle config rules repository dir)]
       {:repository repository
        :dir dir
        :changes changes
@@ -29,7 +41,7 @@
   `dir`, reading the facts from that tree, and returns them. The tree keeps
   whatever else it holds, so rule output and changes of its own land together."
   [config rules repository dir]
-  (let [changes (rules/changes rules dir (facts/facts config repository dir))]
+  (let [[_ changes] (settle config rules repository dir)]
     (rules/apply! dir changes)
     changes))
 

@@ -84,10 +84,13 @@
    jobs
    repositories
    (fn [repository]
-     (let [{:keys [changes violations]} (plan/inspect io config rules repository)]
+     (let [{:keys [changes violations bootstrap?]} (plan/inspect io config rules repository)]
        (if (and (empty? changes) (empty? violations))
          (ok (:id repository) " follows its rules")
-         (do (doseq [change changes]
+         (do (when (and bootstrap? (seq changes))
+               (drift (:id repository) ": has no branch yet; sync pushes these files as the first commit of "
+                      (:default-branch repository)))
+             (doseq [change changes]
                (drift (:id repository) ": " (plan/describe change)))
              (doseq [v violations]
                (drift (:id repository) ": " (plan/violation v)))))
@@ -110,6 +113,7 @@
            by-hand (str "; open a pull request for it by hand" (when reason (str " (" reason ")")))]
        (case status
          :in-sync (ok id " follows its rules")
+         :bootstrapped (ok id ": pushed the first commit of " (:default-branch repository))
          :pushed (cond
                    pushed? (ok id ": pushed " (:branch config) by-hand)
                    reason (skipped id ": " (:branch config) " already holds these changes" by-hand)

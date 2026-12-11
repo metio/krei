@@ -45,6 +45,7 @@
         dir (support/path "cache" "github.com" "metio" "aro")]
     (is (= head-id (git/checkout! {:runner r :env {}} dir repository)))
     (is (= [["git" "clone" "--quiet" "--no-checkout" "--" "github.com:metio/aro" dir]
+            ["git" "-C" dir "rev-parse" "--verify" "--quiet" "--end-of-options" "refs/remotes/origin/main"]
             ["git" "checkout" "--quiet" "--force" "--detach" "origin/main"]
             ["git" "clean" "--quiet" "--force" "-d" "-x"]
             ["git" "-C" dir "rev-parse" "--verify" "--quiet" "--end-of-options" "HEAD"]]
@@ -118,7 +119,8 @@
     (is (not-any? #(= "push" (second %)) (argvs r)) "nothing was pushed")))
 
 (deftest a-checkout-without-head-is-refused
-  (let [r (runner [(subcommand? "rev-parse") {:exit 1}])
+  (let [r (runner [#(= "refs/remotes/origin/main" (last %)) {:out (str head-id "\n")}]
+                  [(subcommand? "rev-parse") {:exit 1}])
         dir (support/path "aro")]
     (fs/create-dirs (fs/path dir ".git"))
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"has no HEAD"

@@ -70,18 +70,43 @@
   (or (rev opts dir spec)
       (throw (ex-info (str "the checkout at " dir " has no " spec) {:spec spec}))))
 
+(defn- branches?
+  "Whether origin holds any branch, as the last fetch saw it."
+  [opts dir]
+  (not (str/blank? (git! opts dir "for-each-ref" "--count=1" "--format=%(refname)" "refs/remotes/origin/"))))
+
+(defn- unborn!
+  "Empties the checkout at `dir` onto the unborn `branch`, for a remote
+  without any branch: HEAD names `branch` before its first commit, and the
+  index and the working tree hold nothing. A local `branch` left by an
+  earlier run whose push failed is deleted, so the first commit has no
+  parent."
+  [opts dir branch]
+  (let [ref (str "refs/heads/" (git/operand branch))]
+    (when (rev opts dir ref)
+      (git! opts dir "update-ref" "-d" ref))
+    (git! opts dir "symbolic-ref" "HEAD" ref)
+    (git! opts dir "read-tree" "--empty")
+    (git! opts dir "clean" "--quiet" "--force" "-d" "-x")))
+
 (defn checkout!
   "A clean checkout of the default branch of `repository` at `dir`, cloned
-  on first use and fetched afterwards. Returns the commit checked out."
+  on first use and fetched afterwards. Returns the commit checked out, or
+  nil when origin holds no branch at all, as a repository just created
+  does: the checkout is then empty, on the default branch before its first
+  commit. A remote holding branches but not the default one is an error."
   [opts dir {:keys [default-branch] :as repository}]
   (if (fs/directory? (fs/path dir ".git"))
     (git! opts dir "fetch" "--quiet" "--prune" "origin")
     (do (fs/create-dirs (fs/parent dir))
         (git! opts (fs/parent dir) "clone" "--quiet" "--no-checkout" "--" (clone-url opts repository) (str dir))))
   (let [start (str "origin/" default-branch)]
-    (git! opts dir "checkout" "--quiet" "--force" "--detach" start)
-    (git! opts dir "clean" "--quiet" "--force" "-d" "-x")
-    (rev! opts dir "HEAD")))
+    (cond
+      (rev opts dir (str "refs/remotes/" start)) (do (git! opts dir "checkout" "--quiet" "--force" "--detach" start)
+                                                     (git! opts dir "clean" "--quiet" "--force" "-d" "-x")
+                                                     (rev! opts dir "HEAD"))
+      (branches? opts dir) (throw (ex-info (str "origin has no branch " default-branch) {:krei/problem :repository}))
+      :else (do (unborn! opts dir default-branch) nil))))
 
 (defn commit!
   "Commits the files `paths` of the checkout at `dir` onto `branch`, started
@@ -105,3 +130,11 @@
     false
     (do (git! opts dir "push" "--quiet" "--force" "origin" (str "HEAD:refs/heads/" (git/operand branch)))
         true)))
+
+(defn publish-first!
+  "Pushes the commit checked out at `dir` as the first commit of `branch`
+  on origin. Without --force, so a branch someone created since the fetch
+  is never replaced: git refuses the push."
+  [opts dir branch]
+  (git! opts dir "push" "--quiet" "origin" (str "HEAD:refs/heads/" (git/operand branch)))
+  true)

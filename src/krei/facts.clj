@@ -161,6 +161,9 @@
         license (or (:license stated) (when (= 1 (count licenses)) (first licenses)))]
     (-> (deep-merge (dissoc repository :url) stated)
         (cond-> license (assoc :license license))
+        ;; a repository without a commit has no LICENSES/ to copy its
+        ;; license from, so the license fact names the text to write there
+        (cond-> (and (:bootstrap repository) license (empty? licenses)) (assoc :licenses [license]))
         (scheduled (:calendar config))
         derive-facts))))
 

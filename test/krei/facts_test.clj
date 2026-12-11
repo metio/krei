@@ -181,3 +181,14 @@
       (spit file (str "{:doc \"" (apply str (repeat krei.facts/max-own-bytes "x")) "\"}"))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no valid EDN.*larger" (krei.facts/own dir)))
       (finally (babashka.fs/delete-tree dir)))))
+
+(deftest a-repository-without-a-commit-takes-its-licenses-from-its-license
+  (let [repository {:id "github.com/metio/aro" :name "aro" :bootstrap true}
+        config {:facts {"*" {:license "0BSD"}}}]
+    (is (= ["0BSD"] (:licenses (facts/facts config repository support/*root*)))
+        "the license names the text LICENSES/ needs")
+    (is (= ["0BSD" "MIT"] (:licenses (facts/facts {:facts {"*" {:license "0BSD" :licenses ["0BSD" "MIT"]}}}
+                                                  repository support/*root*)))
+        "configured licenses stay as they are")
+    (is (nil? (:licenses (facts/facts config (dissoc repository :bootstrap) support/*root*)))
+        "a repository with commits reads LICENSES/ alone")))

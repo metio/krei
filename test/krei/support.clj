@@ -73,3 +73,11 @@
   [{:keys [work]} message files]
   (commit! work message files)
   (git work "push" "--quiet" "origin" "main"))
+
+(defn empty-upstream!
+  "A bare repository at `name`.git without any branch, as a forge creates
+  one."
+  [name]
+  (let [bare (path (str name ".git"))]
+    (git *root* "init" "--quiet" "--bare" bare)
+    {:url bare}))

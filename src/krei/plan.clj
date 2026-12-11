@@ -25,16 +25,20 @@
 
 (defn inspect
   "The changes `repository` needs for `rules` to hold on its default branch:
-  {:repository :dir :changes :violations}. `io` holds the options of the git
-  calls under :git (see krei.git)."
+  {:repository :dir :changes :violations :bootstrap?}. :bootstrap? is true
+  when the remote holds no branch yet, so the changes start the default
+  branch, and the repository then carries the fact :bootstrap. `io` holds
+  the options of the git calls under :git (see krei.git)."
   [io config rules repository]
-  (let [dir (git/cache-dir (:cache config) repository)]
-    (git/checkout! (:git io) dir repository)
-    (let [[facts changes] (settle config rules repository dir)]
-      {:repository repository
-       :dir dir
-       :changes changes
-       :violations (rules/violations rules dir facts changes)})))
+  (let [dir (git/cache-dir (:cache config) repository)
+        bootstrap? (nil? (git/checkout! (:git io) dir repository))
+        repository (cond-> repository bootstrap? (assoc :bootstrap true))
+        [facts changes] (settle config rules repository dir)]
+    {:repository repository
+     :dir dir
+     :changes changes
+     :violations (rules/violations rules dir facts changes)
+     :bootstrap? bootstrap?}))
 
 (defn apply-into!
   "Writes the changes `repository` needs for `rules` into the working tree at
@@ -64,12 +68,24 @@
   "Commits the changes of `inspection` onto the krei branch, pushes it, and
   opens a pull request for it where the host supports one. Returns
   {:status :pushed?, :pull-request, :opened?}; :status is :in-sync when there
-  is nothing to change, and :pushed without a pull request, with the forge's
-  :reason when opening one failed. `io` holds the options of the git calls
-  under :git (see krei.git) and of the gh calls under :gh (see krei.forge)."
-  [io {:keys [branch message signoff]} {:keys [repository dir changes]}]
-  (if (empty? changes)
+  is nothing to change, :pushed without a pull request, with the forge's
+  :reason when opening one failed, and :bootstrapped when the changes became
+  the first commit of a default branch that did not exist yet: no merge
+  queue or pull request has a base to start from there. `io` holds the
+  options of the git calls under :git (see krei.git) and of the gh calls
+  under :gh (see krei.forge)."
+  [io {:keys [branch message signoff]} {:keys [repository dir changes bootstrap?]}]
+  (cond
+    (empty? changes)
     {:status :in-sync}
+
+    bootstrap?
+    (let [default-branch (:default-branch repository)]
+      (rules/apply! dir changes)
+      (git/commit! (:git io) dir default-branch (str message "\n\n" (body changes)) signoff (map :path changes))
+      {:status :bootstrapped :pushed? (git/publish-first! (:git io) dir default-branch)})
+
+    :else
     (do (rules/apply! dir changes)
         (git/commit! (:git io) dir branch (str message "\n\n" (body changes)) signoff (map :path changes))
         (let [pushed? (git/publish! (:git io) dir branch)]

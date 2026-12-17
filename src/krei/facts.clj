@@ -11,6 +11,7 @@
   set."
   (:require [babashka.fs :as fs]
             [briko.edn :as edn]
+            [briko.fs :as bfs]
             [briko.json :as json]
             [clojure.string :as str]
             [clj-yaml.core :as yaml]
@@ -117,10 +118,16 @@
 (defn own
   "The facts the repository checked out at `dir` states about itself in
   .krei.edn, so its exceptions live next to the files they shape. A file
-  holding no form, only comments, states nothing."
+  holding no form, only comments, states nothing. A symbolic link at that
+  path is an error, wherever it points: krei reads only regular files of the
+  checkout, so a commit cannot make it merge the facts of a file outside the
+  repository and render them into files it pushes."
   [dir]
   (let [p (fs/path dir ".krei.edn")]
-    (when (fs/regular-file? p)
+    (when (fs/sym-link? p)
+      (throw (ex-info ".krei.edn is a symbolic link; krei reads it only as a regular file of the checkout"
+                      {:krei/problem :fact})))
+    (when (fs/regular-file? (bfs/resolve-within dir ".krei.edn") {:nofollow-links true})
       (let [forms (try (edn/read-file (str p) {:max-bytes max-own-bytes :one-form? false})
                        (catch clojure.lang.ExceptionInfo e
                          (throw (ex-info (str ".krei.edn is no valid EDN: " (ex-message e)) {:krei/problem :fact} e))))

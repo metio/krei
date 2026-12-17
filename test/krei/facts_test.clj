@@ -182,6 +182,34 @@
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no valid EDN.*larger" (krei.facts/own dir)))
       (finally (babashka.fs/delete-tree dir)))))
 
+(deftest a-krei-edn-is-read-only-as-a-regular-file-of-the-checkout
+  (let [base (fs/create-temp-dir)
+        dir (fs/create-dirs (fs/path base "repo"))
+        outside (fs/path base "outside.edn")]
+    (try
+      (spit (str outside) "{:security-email \"leaked@outside.example\"}")
+      (testing "a symbolic link at .krei.edn is a fact problem, never followed"
+        (fs/create-sym-link (fs/path dir ".krei.edn") "../outside.edn")
+        (let [e (is (thrown? clojure.lang.ExceptionInfo (facts/own dir)))]
+          (is (= :fact (:krei/problem (ex-data e))))
+          (is (not (re-find #"leaked" (str (ex-message e) (pr-str (ex-data e)))))))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"\.krei\.edn is a symbolic link"
+                              (facts/facts {:facts {}} {:id "h/o/r" :host "h" :path "o/r" :name "r"} dir))))
+      (testing "a link pointing inside the checkout is refused as well"
+        (fs/delete (fs/path dir ".krei.edn"))
+        (spit (str (fs/path dir "facts.edn")) "{:title \"inside\"}")
+        (fs/create-sym-link (fs/path dir ".krei.edn") "facts.edn")
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"symbolic link" (facts/own dir))))
+      (testing "a dangling link is refused, not taken for a missing file"
+        (fs/delete (fs/path dir ".krei.edn"))
+        (fs/create-sym-link (fs/path dir ".krei.edn") "../missing.edn")
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"symbolic link" (facts/own dir))))
+      (testing "a directory at .krei.edn states nothing"
+        (fs/delete (fs/path dir ".krei.edn"))
+        (fs/create-dirs (fs/path dir ".krei.edn"))
+        (is (nil? (facts/own dir))))
+      (finally (fs/delete-tree base)))))
+
 (deftest a-repository-without-a-commit-takes-its-licenses-from-its-license
   (let [repository {:id "github.com/metio/aro" :name "aro" :bootstrap true}
         config {:facts {"*" {:license "0BSD"}}}]

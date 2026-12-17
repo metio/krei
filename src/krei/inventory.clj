@@ -15,10 +15,23 @@
   [{:keys [host path]}]
   (str host "/" path))
 
+(defn- merge-records
+  "One record of the repository several sources record, from `records` in
+  the order of their sources. Its topics and properties are those of every
+  record; a property or any other field the records disagree on keeps the
+  value of the first record. Sources fetched at different times can
+  disagree on any field, and a repository listed twice would be cloned,
+  checked and synced twice in one run."
+  [records]
+  (let [properties (apply merge (reverse (keep :properties records)))]
+    (cond-> (assoc (first records) :topics (into [] (comp (mapcat :topics) (distinct)) records))
+      properties (assoc :properties properties))))
+
 (defn read-inventory
-  "Every repository record in the inventory at `path`, each with its :id.
-  briko.inventory reads the file within its bounds and refuses a malformed
-  record instead of dropping it."
+  "Every repository in the inventory at `path`, once each and ordered by
+  :id, merging the records of every source naming it. briko.inventory reads
+  the file within its bounds and refuses a malformed record instead of
+  dropping it."
   [path]
   (->> (try
          (:sources (briko/read-file path))
@@ -26,11 +39,12 @@
            (if (= ::briko/missing (:type (ex-data e)))
              (throw (ex-info (str "no inventory at " path "; run aro fetch first") {:krei/problem :config} e))
              (throw e))))
-       vals
-       (apply concat)
+       (sort-by key)
+       (mapcat val)
        (map #(assoc % :id (id %)))
-       (sort-by :id)
-       (dedupe)))
+       (group-by :id)
+       (sort-by key)
+       (map (comp merge-records val))))
 
 (defn glob-matches?
   "Whether `pattern` matches the repository `id`. `*` stays within one path

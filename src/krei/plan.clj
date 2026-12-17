@@ -23,6 +23,14 @@
       [before changes]
       [after (rules/changes rules dir after)])))
 
+(defn locked
+  "Calls `f` while holding the lock of the cache clone of `repository`,
+  and returns what it returns. Everything that checks out, inspects or
+  syncs that clone runs inside it, so no other run resets the clone between
+  the changes written and their commit."
+  [config repository f]
+  (git/with-clone-lock (git/cache-dir (:cache config) repository) f))
+
 (defn inspect
   "The changes `repository` needs for `rules` to hold on its default branch:
   {:repository :dir :changes :violations :bootstrap?}. :bootstrap? is true

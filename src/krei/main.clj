@@ -84,7 +84,8 @@
    jobs
    repositories
    (fn [repository]
-     (let [{:keys [changes violations bootstrap?]} (plan/inspect io config rules repository)]
+     (let [{:keys [changes violations bootstrap?]}
+           (plan/locked config repository #(plan/inspect io config rules repository))]
        (if (and (empty? changes) (empty? violations))
          (ok (:id repository) " follows its rules")
          (do (when (and bootstrap? (seq changes))
@@ -106,10 +107,13 @@
    repositories
    (fn [repository]
      (let [id (:id repository)
-           inspection (plan/inspect io config rules repository)
-           _ (doseq [v (:violations inspection)]
-               (drift id ": " (plan/violation v) "; fix it by hand"))
-           {:keys [status pushed? pull-request opened? reason]} (plan/sync! io config inspection)
+           {:keys [status pushed? pull-request opened? reason]}
+           (plan/locked config repository
+                        (fn []
+                          (let [inspection (plan/inspect io config rules repository)]
+                            (doseq [v (:violations inspection)]
+                              (drift id ": " (plan/violation v) "; fix it by hand"))
+                            (plan/sync! io config inspection))))
            by-hand (str "; open a pull request for it by hand" (when reason (str " (" reason ")")))]
        (case status
          :in-sync (ok id " follows its rules")

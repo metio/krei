@@ -69,3 +69,22 @@
            (map :id (inventory/select {} repositories ["k*" "a*"]))))
     (is (= ["github.com/sebhoss/dotfiles"]
            (map :id (inventory/select {} repositories ["dotfiles"]))))))
+
+(deftest a-repository-several-sources-record-differently-is-listed-once
+  (spit (support/path "inventory.edn")
+        (pr-str {"github" [(record "metio/aro" :topics ["cli" "git"])]
+                 "metio" [(record "metio/aro" :topics ["aro" "git"] :properties {:lifecycle "active"})
+                          (record "metio/krei")]}))
+  (let [inventory (inventory/read-inventory (support/path "inventory.edn"))]
+    (is (= ["github.com/metio/aro" "github.com/metio/krei"] (map :id inventory)))
+    (is (= ["cli" "git" "aro"] (:topics (first inventory))))
+    (is (= {:lifecycle "active"} (:properties (first inventory))))))
+
+(deftest the-first-source-decides-a-field-the-sources-disagree-on
+  (spit (support/path "inventory.edn")
+        (pr-str {"metio" [(record "metio/aro" :default-branch "trunk" :properties {:lifecycle "active" :team "a"})]
+                 "github" [(record "metio/aro" :properties {:lifecycle "maintenance"})]}))
+  (let [[aro & more] (inventory/read-inventory (support/path "inventory.edn"))]
+    (is (nil? more))
+    (is (= "main" (:default-branch aro)))
+    (is (= {:lifecycle "maintenance" :team "a"} (:properties aro)))))

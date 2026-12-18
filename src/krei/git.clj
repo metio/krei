@@ -13,7 +13,9 @@
   local path or file:// URL to clone from."
   (:require [babashka.fs :as fs]
             [briko.git :as git]
-            [clojure.string :as str]))
+            [clojure.string :as str])
+  (:import (java.nio.channels FileChannel)
+           (java.nio.file OpenOption StandardOpenOption)))
 
 (def run-options
   "The briko.process options krei gives every git call over briko.git's
@@ -52,6 +54,30 @@
   `host` and `path`."
   [cache {:keys [host path]}]
   (str (fs/path cache host path)))
+
+(defn with-clone-lock
+  "Calls `f` while holding the lock of the clone at `dir`, and returns what
+  it returns. The lock is the file `dir`.lock beside the clone, so clean -x
+  never removes it, and is held exclusively across processes and across
+  the jobs of one run. A clone whose lock somebody else holds is refused
+  with a :repository problem, never waited for: whatever holds it fetches,
+  resets and cleans the same working tree."
+  [dir f]
+  (let [file (fs/path (str dir ".lock"))
+        _ (fs/create-dirs (fs/parent file))
+        channel (FileChannel/open file (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
+    (try
+      (let [lock (try (.tryLock channel)
+                      ;; the JVM refuses a second lock on a file it already
+                      ;; locks, which is another job of this run
+                      (catch Exception e
+                        (when-not (= "java.nio.channels.OverlappingFileLockException" (.getName (class e)))
+                          (throw e))))]
+        (when-not lock
+          (throw (ex-info (str "the clone at " dir " is in use by another krei run") {:krei/problem :repository})))
+        (f))
+      ;; closing the channel releases its lock
+      (finally (.close channel)))))
 
 (defn- rev
   "The object id `spec` names in the checkout at `dir`, or nil when it

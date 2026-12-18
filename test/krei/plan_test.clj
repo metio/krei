@@ -3,10 +3,13 @@
 
 (ns krei.plan-test
   (:require [babashka.fs :as fs]
+            [babashka.process :as process]
             [briko.process.fake :as fake]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [krei.config :as config]
+            [krei.git :as git]
             [krei.plan :as plan]
             [krei.rules :as rules]
             [krei.support :as support]))
@@ -176,3 +179,39 @@
 (deftest no-pin-in-the-workflows-writes-no-copy
   (let [{:keys [io config repository]} (setup {".github/workflows/verify.yml" "      - uses: metio/ci/breto@main\n"})]
     (is (empty? (:changes (plan/inspect io (pinned-config config nil) pinned-rules repository))))))
+
+(defn- hold-lock!
+  "A bb process holding the lock file `file` until its stdin closes, started
+  once it holds it."
+  [file]
+  (let [p (process/process {:in :pipe :out :pipe :err :inherit}
+                           "bb" "-e"
+                           (str "(import (java.nio.channels FileChannel) (java.nio.file StandardOpenOption OpenOption))"
+                                "(let [c (FileChannel/open (babashka.fs/path " (pr-str file) ")"
+                                "        (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]"
+                                "  (.lock c) (println \"locked\") (flush) (slurp *in*) (.close c))"))]
+    (is (= "locked" (.readLine (io/reader (:out p)))))
+    p))
+
+(deftest a-clone-another-process-works-on-is-left-alone
+  (let [{:keys [upstream io config rules repository]} (setup {"LICENSES/0BSD.txt" "zero"})
+        dir (git/cache-dir (:cache config) repository)
+        _ (fs/create-dirs (fs/parent dir))
+        holder (hold-lock! (str dir ".lock"))]
+    (try
+      (let [e (try (plan/locked config repository #(plan/sync! io config (plan/inspect io config rules repository)))
+                   (catch clojure.lang.ExceptionInfo e e))]
+        (is (= :repository (:krei/problem (ex-data e))))
+        (is (str/includes? (ex-message e) "in use")))
+      (is (not (fs/exists? dir)) "the clone was never touched")
+      (finally (.close (:in holder)) @holder))
+    (is (= {:status :pushed :pushed? true}
+           (plan/locked config repository #(plan/sync! io config (plan/inspect io config rules repository)))))
+    (is (= "zero" (remote-file upstream "krei/sync" "LICENSE")))))
+
+(deftest a-clone-is-locked-against-jobs-of-the-same-run
+  (let [{:keys [config repository]} (setup {"README.md" "x"})
+        inner (try (plan/locked config repository #(plan/locked config repository (constantly :ran)))
+                   (catch clojure.lang.ExceptionInfo e e))]
+    (is (= :repository (:krei/problem (ex-data inner))))
+    (is (= :ran (plan/locked config repository (constantly :ran))) "the lock is released")))

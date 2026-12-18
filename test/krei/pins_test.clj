@@ -113,6 +113,14 @@
   (workflows! {"verify.yml" (apply str (repeat (inc pins/max-file-bytes) "x"))})
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"larger than" (read-pin))))
 
+(deftest a-workflow-too-large-to-read-is-a-problem
+  (workflows! {})
+  (with-open [f (java.io.RandomAccessFile. (str (support/path ".github" "workflows" "verify.yml")) "rw")]
+    (.setLength f (+ 2 (long Integer/MAX_VALUE))))
+  (let [e (try (read-pin) nil (catch Throwable e e))]
+    (is (instance? clojure.lang.ExceptionInfo e))
+    (is (= :fact (:krei/problem (ex-data e))))))
+
 (deftest a-spec-names-an-owner-and-repository
   (doseq [bad [{} {:uses "metio"} {:uses "metio/ci/breto"} {:uses "metio/ci@x"} {:uses :metio/ci}]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"needs :uses" (read-pin bad)) (pr-str bad)))

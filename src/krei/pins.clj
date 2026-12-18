@@ -64,11 +64,17 @@
                    (remove #(= :delete (:action (changed %))))
                    sort))
      :text (fn [path]
-             (let [^bytes bytes (if-let [{:keys [content]} (changed path)]
+             (let [too-large #(problem (str path " is larger than " max-file-bytes " bytes, so krei reads no pins from it"))
+                   ^bytes bytes (if-let [{:keys [content]} (changed path)]
                                   content
-                                  (fs/read-all-bytes (fs/path dir path)))]
+                                  ;; The size is checked before the read, so a
+                                  ;; huge file is never loaded into memory.
+                                  (let [p (fs/path dir path)]
+                                    (when (< max-file-bytes (fs/size p))
+                                      (throw (too-large)))
+                                    (fs/read-all-bytes p)))]
                (when (< max-file-bytes (alength bytes))
-                 (throw (problem (str path " is larger than " max-file-bytes " bytes, so krei reads no pins from it"))))
+                 (throw (too-large)))
                (String. bytes "UTF-8")))}))
 
 (defn version

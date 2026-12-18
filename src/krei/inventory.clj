@@ -48,9 +48,15 @@
 
 (defn glob-matches?
   "Whether `pattern` matches the repository `id`. `*` stays within one path
-  segment, `**` spans several."
+  segment, `**` spans several. A malformed pattern is a mistake of the
+  config or the command line, refused as such."
   [pattern id]
-  (.matches (.getPathMatcher (FileSystems/getDefault) (str "glob:" pattern)) (fs/path id)))
+  (let [matcher (try
+                  (.getPathMatcher (FileSystems/getDefault) (str "glob:" pattern))
+                  (catch java.util.regex.PatternSyntaxException e
+                    (throw (ex-info (str "the glob " pattern " is invalid: " (.getDescription e))
+                                    {:krei/problem :config} e))))]
+    (.matches matcher (fs/path id))))
 
 (defn matches?
   "Whether `pattern` matches the name or the id of `repository`."

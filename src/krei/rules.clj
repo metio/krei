@@ -99,12 +99,14 @@
   repository and outside its .git directory, a rule problem otherwise.
   briko.fs/relative-path refuses an absolute path, a .. component and NUL;
   .git is krei's own policy, since a rule writing there would rewrite the
-  repository's history or configuration."
+  repository's history or configuration. It is refused in any letter case,
+  because a case-insensitive file system such as macOS's default one opens
+  the same directory for .GIT."
   [path]
   (let [p (try (bfs/relative-path path)
                (catch clojure.lang.ExceptionInfo e
                  (if (bfs/refusal? e) (leaves! path) (throw e))))]
-    (when (some #{".git"} (str/split p #"/"))
+    (when (some #(= ".git" (str/lower-case %)) (str/split p #"/"))
       (leaves! path))
     p))
 

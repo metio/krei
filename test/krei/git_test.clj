@@ -55,6 +55,17 @@
       (is (= 1048576 (:max-out-bytes (:opts clone))))
       (is (= "ssh -o BatchMode=yes" (get-in clone [:opts :extra-env "GIT_SSH_COMMAND"]))))))
 
+(deftest cache-dirs-stay-inside-the-cache
+  (is (= (str (fs/path "/c" "github.com" "metio" "aro")) (git/cache-dir "/c" repository)))
+  (doseq [record [{:host "github.com" :path "metio/../../../../Users/x/git/y"}
+                  {:host ".." :path "../elsewhere"}
+                  {:host "github.com" :path "/etc"}
+                  {:host "github.com/../.." :path "x"}
+                  {:host "a/b" :path "x"}
+                  {:host "github.com" :path "metio/a\u0000b"}]]
+    (let [e (try (git/cache-dir "/c" record) nil (catch clojure.lang.ExceptionInfo e e))]
+      (is (= :repository (:krei/problem (ex-data e))) (pr-str record)))))
+
 (deftest checkout-fetches-an-existing-clone
   (let [r (runner [(subcommand? "rev-parse") {:out (str head-id "\n")}])
         dir (support/path "aro")]

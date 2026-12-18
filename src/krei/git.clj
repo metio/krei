@@ -12,6 +12,7 @@
   and :extra-env, plus :allow-local?, which lets a repository record name a
   local path or file:// URL to clone from."
   (:require [babashka.fs :as fs]
+            [briko.fs :as bfs]
             [briko.git :as git]
             [clojure.string :as str])
   (:import (java.nio.channels FileChannel)
@@ -51,9 +52,20 @@
 
 (defn cache-dir
   "The directory below `cache` holding the clone of the repository at
-  `host` and `path`."
+  `host` and `path`. The host must be a single path component and the path
+  a relative one without .. or NUL, so the directory stays inside `cache`:
+  krei force-checks-out and cleans it, which must never reach a working
+  copy elsewhere. A record that fails this is a repository problem."
   [cache {:keys [host path]}]
-  (str (fs/path cache host path)))
+  (let [refuse! #(throw (ex-info (str "the repository " host "/" path " has no directory inside the cache")
+                                 {:krei/problem :repository}))
+        part #(try (bfs/relative-path %)
+                   (catch clojure.lang.ExceptionInfo e
+                     (if (bfs/refusal? e) (refuse!) (throw e))))
+        h (part host)]
+    (when (str/includes? h "/")
+      (refuse!))
+    (str (fs/path cache h (part path)))))
 
 (defn with-clone-lock
   "Calls `f` while holding the lock of the clone at `dir`, and returns what

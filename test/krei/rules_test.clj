@@ -112,7 +112,7 @@
   (is (= "docs/x.md" (rules/relative-path "./docs//x.md/")))
   (is (= [[:create "docs/x.md" :docs]]
          (summary (rules/changes [{:id :docs :files {"./docs/x.md" {:text "x"}}}] (repo {}) {}))))
-  (doseq [path ["." "./" "a/.git/b" "a\u0000b"]]
+  (doseq [path ["." "./" "a/.git/b" "a\u0000b" ".GIT/config" ".Git/x" "a/.gIt/hooks/pre-commit"]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"leaves the repository" (rules/relative-path path)) path)))
 
 (deftest a-symlinked-directory-inside-the-repository-is-not-followed

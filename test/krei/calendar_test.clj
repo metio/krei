@@ -40,6 +40,19 @@
     (is (= alone (get others id)))
     (is (= alone (get (plan {id {:release {:cadence :monthly}}}) id)))))
 
+(deftest a-slot-holds-while-repositories-of-its-cadence-come-and-go
+  (let [id "github.com/metio/zz-target"
+        weekly {:release {:cadence :weekly}}
+        alone (get (plan {id weekly}) id)]
+    (testing "one that sorts first and hashes to the same slot, but comes after it in the tiebreak"
+      (is (= alone (get (plan {id weekly "github.com/metio/r78" weekly}) id))))
+    (testing "any one that hashes to another slot"
+      (doseq [other (ids 100)
+              :let [both (plan {id weekly other weekly})]
+              :when (not= (field (:cron alone) 4) (field (:cron (get (plan {other weekly}) other)) 4))]
+        (is (= alone (get both id)) other)))))
+
+
 (deftest cadences-shape-the-cron
   (let [result (plan {"a" {:release {:cadence :weekly}}
                       "b" {:release {:cadence :quarterly}}

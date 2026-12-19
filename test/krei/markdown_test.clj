@@ -55,6 +55,11 @@
            (markdown/edit text {:sections [{:heading "License" :body "New."}]})))
     (is (= text (markdown/edit text {})))))
 
+(deftest a-file-with-mixed-line-endings-keeps-one-section
+  (let [text "# T\r\n\r\n## License\r\n\r\nold\r\n\n## Other\n\nx\n"]
+    (is (= "# T\n\n## License\n\nnew\n\n## Other\n\nx\n"
+           (markdown/edit text {:sections [{:heading "License" :body "new"}]})))))
+
 (deftest a-section-body-holds-no-second-level-heading
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"second-level heading"
                         (markdown/edit "# T\n" {:sections [{:heading "H" :body "intro\n\n## Sub\n\ntext"}]})))

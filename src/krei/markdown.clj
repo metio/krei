@@ -22,8 +22,10 @@
            (str/blank? (subs line (+ (count indent) (count marker))))) nil
       :else open)))
 
-(defn- heading [line]
-  (second (re-matches #"## +(.*?)(?: +#+)? *\n?" line)))
+(defn- heading
+  "The title of the `## ` heading `line`, whichever line ending it has, or nil."
+  [line]
+  (second (re-matches #"## +(.*?)(?: +#+)? *\r?\n?" line)))
 
 (defn parse
   "The parts of `text`: [{:heading nil :text preamble} {:heading h :text …} …]."

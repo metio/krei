@@ -2,7 +2,8 @@
 ;; SPDX-License-Identifier: CC0-1.0
 
 (ns krei.main-test
-  (:require [clojure.string :as str]
+  (:require [babashka.fs]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [krei.main :as main]))
 
@@ -71,3 +72,19 @@
   (let [out (java.io.StringWriter.)]
     (binding [*out* out] (#'krei.main/ok "evil\u001b]0;title\u0007" " x\u202Ey"))
     (is (= "[OK] evil x\\u202Ey\n" (str out)))))
+
+(deftest an-invalid-glob-is-refused-with-an-error-line
+  (let [dir (str (babashka.fs/create-temp-dir))
+        inventory (str (babashka.fs/path dir "inventory.edn"))
+        config (str (babashka.fs/path dir "krei.edn"))]
+    (spit inventory (pr-str {"forge" [{:host "github.com" :path "metio/aro" :name "aro" :namespace "metio"
+                                     :default-branch "main" :archived false :fork false :topics []}]}))
+    (doseq [[content argv] [[{:inventory inventory :include ["github.com/metio/["]} ["list"]]
+                            [{:inventory inventory} ["list" "metio/["]]]]
+      (spit config (pr-str content))
+      (let [err (java.io.StringWriter.)]
+        (is (= 1 (binding [*out* (java.io.StringWriter.) *err* err]
+                   (main/run (into ["--config" config] argv))))
+            (pr-str content argv))
+        (is (str/includes? (str err) "[ERROR] "))
+        (is (str/includes? (str err) "metio/[") (str err))))))

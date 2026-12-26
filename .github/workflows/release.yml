@@ -24,14 +24,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: gate
-        uses: metio/ci/needs-release@1936f21f7eb207653b89aa02b43954c55b51f930 # 2026.12.13152523
+        uses: metio/ci/needs-release@fa6936e7e0e23ef0645d44973783ecd02f1c3a55 # 2026.12.26133047
         with:
           paths: .github/workflows/release.yml src resources bb.edn krei .breto.edn README.md
-      - uses: metio/ci/breto@1936f21f7eb207653b89aa02b43954c55b51f930 # 2026.12.13152523
+      - uses: metio/ci/breto@fa6936e7e0e23ef0645d44973783ecd02f1c3a55 # 2026.12.26133047
         if: steps.gate.outputs.needed == 'true'
         with:
           registries: github:metio/toolchains
-      - uses: metio/ci/clojure-deps@1936f21f7eb207653b89aa02b43954c55b51f930 # 2026.12.13152523
+      - uses: metio/ci/clojure-deps@fa6936e7e0e23ef0645d44973783ecd02f1c3a55 # 2026.12.26133047
         if: steps.gate.outputs.needed == 'true'
         with:
           prepare: bb prepare
@@ -40,11 +40,11 @@ jobs:
         run: bb test
       - id: version
         if: steps.gate.outputs.needed == 'true'
-        uses: metio/ci/calver@1936f21f7eb207653b89aa02b43954c55b51f930 # 2026.12.13152523
+        uses: metio/ci/calver@fa6936e7e0e23ef0645d44973783ecd02f1c3a55 # 2026.12.26133047
       - id: notes
         name: Generate release notes
         if: steps.gate.outputs.needed == 'true'
-        uses: metio/ci/release-notes@1936f21f7eb207653b89aa02b43954c55b51f930 # 2026.12.13152523
+        uses: metio/ci/release-notes@fa6936e7e0e23ef0645d44973783ecd02f1c3a55 # 2026.12.26133047
         with:
           version: ${{ steps.version.outputs.version }}
           previous: ${{ steps.gate.outputs.last }}
@@ -53,14 +53,14 @@ jobs:
         run: bb uberjar target/krei.jar -m krei.main
       - id: executable
         if: steps.gate.outputs.needed == 'true'
-        uses: metio/ci/babashka-executable@1936f21f7eb207653b89aa02b43954c55b51f930 # 2026.12.13152523
+        uses: metio/ci/babashka-executable@fa6936e7e0e23ef0645d44973783ecd02f1c3a55 # 2026.12.26133047
         with:
           name: krei
           jar: target/krei.jar
           version: ${{ steps.version.outputs.version }}
       - name: Sign the checksums
         if: steps.gate.outputs.needed == 'true'
-        uses: metio/ci/cosign-sign-blob@1936f21f7eb207653b89aa02b43954c55b51f930 # 2026.12.13152523
+        uses: metio/ci/cosign-sign-blob@fa6936e7e0e23ef0645d44973783ecd02f1c3a55 # 2026.12.26133047
         with:
           file: ${{ steps.executable.outputs.checksums }}
       - name: Tag and publish the GitHub release

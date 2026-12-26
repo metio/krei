@@ -8,7 +8,8 @@
   Every call takes `opts`: :runner, the briko.process runner gh runs
   through (the local one when absent), and :timeout-ms, the deadline of one
   gh call (`timeout-ms` when absent)."
-  (:require [briko.process :as process]
+  (:require [briko.json :as json]
+            [briko.process :as process]
             [briko.text :as text]
             [clojure.string :as str]))
 
@@ -43,16 +44,47 @@
   [{:keys [host path]}]
   (str host "/" path))
 
+(def list-limit
+  "How many open pull requests gh lists at most. gh stops at 30 unless told
+  otherwise, and the pull request of every fork whose branch has the same
+  name is listed beside the repository's own."
+  100)
+
+(defn- unreadable-list
+  "The :forge problem for output of gh pr list krei cannot read."
+  [reason]
+  (let [reason (text/printable reason)]
+    (ex-info (str "gh pr list: " reason) {:krei/problem :forge :reason reason})))
+
+(defn- own-pull-request
+  "The URL of the first pull request in `out`, the JSON gh pr list printed,
+  whose head branch lives in the repository itself, or nil. Throws a :forge
+  problem when `out` is no JSON array."
+  [out]
+  (let [pull-requests (try
+                        (json/parse-string out {:keys #{"url" "isCrossRepository"}})
+                        (catch clojure.lang.ExceptionInfo e
+                          (throw (if (json/refusal? e) (unreadable-list (ex-message e)) e))))]
+    (when-not (sequential? pull-requests)
+      (throw (unreadable-list "the output is no JSON array")))
+    (some (fn [{:keys [url isCrossRepository]}]
+            (when (and (false? isCrossRepository) (string? url) (not (str/blank? url)))
+              url))
+          (filter map? pull-requests))))
+
 (defn open-pull-request
-  "The URL of the open pull request from `branch`, or nil."
-  [opts repository branch]
-  (let [url (gh! opts "pr" "list" "--repo" (slug repository) "--head" branch "--state" "open"
-                 "--json" "url" "--jq" ".[0].url // empty")]
-    (when-not (str/blank? url) url)))
+  "The URL of the open pull request from `branch` of the repository itself
+  into its default branch, or nil. gh matches the name of the head branch
+  alone, so a fork's pull request from a branch of the same name is listed
+  too and skipped here."
+  [opts {:keys [default-branch] :as repository} branch]
+  (own-pull-request
+   (gh! opts "pr" "list" "--repo" (slug repository) "--head" branch "--base" default-branch
+        "--state" "open" "--limit" (str list-limit) "--json" "url,isCrossRepository")))
 
 (defn ensure-pull-request!
-  "The URL of the pull request from `branch` into the default branch,
-  opened when there is none. Returns [url opened?]."
+  "The URL of the pull request from `branch` of the repository itself into
+  the default branch, opened when there is none. Returns [url opened?]."
   [opts {:keys [default-branch] :as repository} branch title body]
   (if-let [url (open-pull-request opts repository branch)]
     [url false]

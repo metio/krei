@@ -38,7 +38,10 @@
   [url]
   (let [opened (atom nil)
         command (fn [sub] #(= ["gh" "pr" sub] (take 3 %)))]
-    (fake/runner [[(command "list") (fn [_ _] {:out (str @opened "\n")})]
+    (fake/runner [[(command "list") (fn [_ _]
+                                    {:out (if-let [url @opened]
+                                            (str "[{\"url\":\"" url "\",\"isCrossRepository\":false}]\n")
+                                            "[]\n")})]
                   [(command "create") (fn [_ _] (reset! opened url) {:out (str "Creating pull request\n" url "\n")})]])))
 
 (defn- argv-after

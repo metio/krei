@@ -15,7 +15,9 @@
     :golden-script
     :golden-dir
     :golden-expect
-    :golden-pin],
+    :golden-pin
+    :golden-warning],
+   :levels {:golden-warning :warning},
    :forks false,
    :facts
    {"*"
@@ -109,14 +111,16 @@
     :when [:license],
     :files {"LICENSE" {:copy "LICENSES/{{license}}.txt"}},
     :resource-dir "krei/rules",
-    :id :license}
+    :id :license,
+    :level :error}
    {:doc
     ".editorconfig sets UTF-8, four spaces, trimmed trailing whitespace and a final newline, with tabs in Makefiles.",
     :when [:license],
     :files
     {".editorconfig" {:template "editorconfig/editorconfig.tmpl"}},
     :resource-dir "krei/rules",
-    :id :editorconfig}
+    :id :editorconfig,
+    :level :error}
    {:doc
     "The README lists the mirrors the custom property mirrors names in a Mirrors section before its License section, and holds no such section without them.",
     :files
@@ -128,26 +132,31 @@
          "{% for mirror in properties.mirrors|words %}- [{{mirror|replace:\":\":\"/\"}}]({{mirror|url}})\n{% endfor %}",
          :place {:before "License"}}]}}},
     :resource-dir "krei/rules",
-    :id :readme-mirrors}
+    :id :readme-mirrors,
+    :level :error}
    {:doc
     "NOTICE names the copyright holder, the release slot and the home page.",
     :files {"NOTICE" {:template "notice.txt"}},
     :dir "<root>/config/krei/rules",
-    :id :golden-notice}
+    :id :golden-notice,
+    :level :error}
    {:doc "run.sh calls the new command.",
     :files {"run.sh" {:replace [["old" "new"]]}},
     :dir "<root>/config/krei/rules",
-    :id :golden-script}
+    :id :golden-script,
+    :level :error}
    {:doc "config is a file, and .idea is gone.",
     :files
     {"config" {:text "replaced {{name}}\n"}, ".idea/**" :absent},
     :dir "<root>/config/krei/rules",
-    :id :golden-dir}
+    :id :golden-dir,
+    :level :error}
    {:doc "The repository is licensed CC0-1.0.",
     :when [:license],
     :expect {:license "CC0-1.0"},
     :dir "<root>/config/krei/rules",
-    :id :golden-expect}
+    :id :golden-expect,
+    :level :error}
    {:doc
     "warm.yml calls the newest metio/ci release the workflows pin.",
     :when [:ci-pin],
@@ -156,7 +165,14 @@
      {:text
       "    uses: metio/ci/.github/workflows/warm.yml@{{ci-pin.ref}} # {{ci-pin.version}}\n"}},
     :dir "<root>/config/krei/rules",
-    :id :golden-pin}],
+    :id :golden-pin,
+    :level :error}
+   {:doc "A repository pinning metio/ci has no support of its own.",
+    :when [:ci-pin],
+    :expect {:support "none"},
+    :dir "<root>/config/krei/rules",
+    :id :golden-warning,
+    :level :warning}],
   :repositories
   {"forge.invalid/metio/aro"
    {:facts
@@ -238,7 +254,11 @@
       :action :create}],
     :violations
     [{:rule :golden-expect,
-      :message "license is \"0BSD\", expected \"CC0-1.0\""}]},
+      :message "license is \"0BSD\", expected \"CC0-1.0\"",
+      :level :error}
+     {:rule :golden-warning,
+      :message "support is \"community\", expected \"none\"",
+      :level :warning}]},
    "forge.invalid/metio/blank"
    {:facts
     {:archived false,
@@ -357,10 +377,12 @@
     "[DRIFT] forge.invalid/metio/aro: update config (golden-dir)"
     "[DRIFT] forge.invalid/metio/aro: create .github/workflows/warm.yml (golden-pin)"
     "[DRIFT] forge.invalid/metio/aro: license is \"0BSD\", expected \"CC0-1.0\" (golden-expect)"
+    "[WARN] forge.invalid/metio/aro: support is \"community\", expected \"none\" (golden-warning)"
     "[DRIFT] forge.invalid/metio/blank: create LICENSE (license)"
     "[DRIFT] forge.invalid/metio/blank: create .editorconfig (editorconfig)"
     "[DRIFT] forge.invalid/metio/blank: create NOTICE (golden-notice)"
     "[DRIFT] forge.invalid/metio/blank: create config (golden-dir)"
+    "[SKIP] forge.invalid/metio/krei: exempt from license, editorconfig, readme-mirrors, golden-notice, golden-script, golden-dir, golden-expect, golden-pin"
     "[OK] forge.invalid/metio/krei follows its rules"],
    :err [""]},
   :list-filtered
@@ -376,6 +398,7 @@
   {:exit 0,
    :out
    ["[DRIFT] forge.invalid/metio/aro: license is \"0BSD\", expected \"CC0-1.0\" (golden-expect); fix it by hand"
+    "[WARN] forge.invalid/metio/aro: support is \"community\", expected \"none\" (golden-warning); fix it by hand"
     "[OK] forge.invalid/metio/aro: pushed krei/sync; open a pull request for it by hand"
     "[OK] forge.invalid/metio/blank: pushed krei/sync; open a pull request for it by hand"
     "[OK] forge.invalid/metio/krei follows its rules"],
@@ -390,7 +413,8 @@
     "golden-script  run.sh calls the new command."
     "golden-dir  config is a file, and .idea is gone."
     "golden-expect  The repository is licensed CC0-1.0."
-    "golden-pin  warm.yml calls the newest metio/ci release the workflows pin."],
+    "golden-pin  warm.yml calls the newest metio/ci release the workflows pin."
+    "golden-warning  A repository pinning metio/ci has no support of its own."],
    :err [""]},
   :list
   {:exit 0,
@@ -423,16 +447,19 @@
     "[DRIFT] forge.invalid/metio/aro: update config (golden-dir)"
     "[DRIFT] forge.invalid/metio/aro: create .github/workflows/warm.yml (golden-pin)"
     "[DRIFT] forge.invalid/metio/aro: license is \"0BSD\", expected \"CC0-1.0\" (golden-expect)"
+    "[WARN] forge.invalid/metio/aro: support is \"community\", expected \"none\" (golden-warning)"
     "[DRIFT] forge.invalid/metio/blank: create LICENSE (license)"
     "[DRIFT] forge.invalid/metio/blank: create .editorconfig (editorconfig)"
     "[DRIFT] forge.invalid/metio/blank: create NOTICE (golden-notice)"
     "[DRIFT] forge.invalid/metio/blank: create config (golden-dir)"
+    "[SKIP] forge.invalid/metio/krei: exempt from license, editorconfig, readme-mirrors, golden-notice, golden-script, golden-dir, golden-expect, golden-pin"
     "[OK] forge.invalid/metio/krei follows its rules"],
    :err [""]},
   :resync
   {:exit 0,
    :out
    ["[DRIFT] forge.invalid/metio/aro: license is \"0BSD\", expected \"CC0-1.0\" (golden-expect); fix it by hand"
+    "[WARN] forge.invalid/metio/aro: support is \"community\", expected \"none\" (golden-warning); fix it by hand"
     "[SKIP] forge.invalid/metio/aro: krei/sync already holds these changes"
     "[SKIP] forge.invalid/metio/blank: krei/sync already holds these changes"
     "[OK] forge.invalid/metio/krei follows its rules"],

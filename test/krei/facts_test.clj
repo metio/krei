@@ -220,3 +220,14 @@
         "configured licenses stay as they are")
     (is (nil? (:licenses (facts/facts config (dissoc repository :bootstrap) support/*root*)))
         "a repository with commits reads LICENSES/ alone")))
+
+(deftest the-configured-skip-is-the-config-s-alone
+  (let [repository {:id "github.com/metio/aro" :name "aro"}
+        skips #(select-keys (facts/facts {:facts %} repository support/*root*) [:skip :configured-skip])
+        config {"github.com/metio/aro" {:skip [:a]}}]
+    (is (= {:skip [:a] :configured-skip [:a]} (skips config)))
+    (is (= {} (skips {})))
+    (spit (support/path ".krei.edn") "{:skip [:b] :configured-skip [:b]}")
+    (is (= {:skip [:b] :configured-skip [:a]} (skips config)))
+    (is (= {:skip [:b]} (skips {})) "a repository cannot set it")
+    (is (= {:skip [:b]} (skips {"*" {:configured-skip [:c]}})) "it comes from :skip only")))

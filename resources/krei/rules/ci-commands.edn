@@ -1,0 +1,7 @@
+;; SPDX-FileCopyrightText: The krei Authors
+;; SPDX-License-Identifier: CC0-1.0
+
+{:doc "The .breto.edn defines the commands ci-local and ci-full, and running ci-full runs ci-local first."
+ :skip-from :config
+ :commands {".breto.edn" {"ci-local" []
+                          "ci-full" ["ci-local"]}}}

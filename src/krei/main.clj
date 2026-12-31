@@ -22,7 +22,7 @@
    :commands [{:name "rules" :desc "List the configured rules"}
               {:name "list" :desc "List the managed repositories"}
               {:name "plan" :desc "Show what each repository needs to follow its rules"}
-              {:name "check" :desc "Like plan, exiting non-zero when anything differs"}
+              {:name "check" :desc "Like plan, exiting non-zero when a repository differs from a rule that is no warning"}
               {:name "sync" :desc "Commit the changes onto a branch, push it and open a pull request"}
               {:name "apply" :usage "apply DIR REPOSITORY" :desc "Write the changes of one REPOSITORY into the working tree DIR"}]
    :options [{:name :config :ref "FILE" :desc "The config file, $XDG_CONFIG_HOME/krei/config.edn by default"}
@@ -57,7 +57,14 @@
 (defn- ok "Reports a success." [& parts] (say *out* "[OK]" parts))
 (defn- skipped "Reports work left undone." [& parts] (say *out* "[SKIP]" parts))
 (defn- drift "Reports a difference from the rules." [& parts] (say *out* "[DRIFT]" parts))
+(defn- warning "Reports a breach of a rule that is a warning." [& parts] (say *out* "[WARN]" parts))
 (defn- error "Reports a failure on stderr." [& parts] (say *err* "[ERROR]" parts))
+
+(defn- breach
+  "Reports the violation `v` of the repository `id` at the level of its rule,
+  with `parts` after it."
+  [id v & parts]
+  (apply (if (= :warning (:level v)) warning drift) id ": " (plan/violation v) parts))
 
 (defn- each-repository
   "Calls `f` with every selected repository, at most `jobs` at once,
@@ -78,14 +85,17 @@
 
 (defn- plan!
   "Reports what each of `repositories` needs to follow `rules`. Returns
-  :in-sync, :drift or :error for each."
+  :in-sync, :warning when it breaks only rules that are warnings, :drift or
+  :error for each."
   [{:keys [io jobs]} config repositories rules]
   (each-repository
    jobs
    repositories
    (fn [repository]
-     (let [{:keys [changes violations bootstrap?]}
+     (let [{:keys [changes violations exempt bootstrap?]}
            (plan/locked config repository #(plan/inspect io config rules repository))]
+       (when (seq exempt)
+         (skipped (:id repository) ": exempt from " (str/join ", " (map name exempt))))
        (if (and (empty? changes) (empty? violations))
          (ok (:id repository) " follows its rules")
          (do (when (and bootstrap? (seq changes))
@@ -94,8 +104,11 @@
              (doseq [change changes]
                (drift (:id repository) ": " (plan/describe change)))
              (doseq [v violations]
-               (drift (:id repository) ": " (plan/violation v)))))
-       (if (and (empty? changes) (empty? violations)) :in-sync :drift)))))
+               (breach (:id repository) v))))
+       (cond
+         (or (seq changes) (some #(not= :warning (:level %)) violations)) :drift
+         (seq violations) :warning
+         :else :in-sync)))))
 
 (defn- sync-all!
   "Proposes the changes each of `repositories` needs to follow `rules`, and
@@ -107,16 +120,16 @@
    repositories
    (fn [repository]
      (let [id (:id repository)
-           {:keys [status pushed? pull-request opened? reason]}
+           {:keys [status pushed? pull-request opened? reason violations]}
            (plan/locked config repository
                         (fn []
                           (let [inspection (plan/inspect io config rules repository)]
                             (doseq [v (:violations inspection)]
-                              (drift id ": " (plan/violation v) "; fix it by hand"))
-                            (plan/sync! io config inspection))))
+                              (breach id v "; fix it by hand"))
+                            (assoc (plan/sync! io config inspection) :violations (:violations inspection)))))
            by-hand (str "; open a pull request for it by hand" (when reason (str " (" reason ")")))]
        (case status
-         :in-sync (ok id " follows its rules")
+         :in-sync (ok id (if (seq violations) " needs no file changes" " follows its rules"))
          :bootstrapped (ok id ": pushed the first commit of " (:default-branch repository))
          :pushed (cond
                    pushed? (ok id ": pushed " (:branch config) by-hand)

@@ -308,3 +308,49 @@
     (rules/apply! dir [{:path "config" :action :update :content (.getBytes "file\n" "UTF-8")}])
     (is (= "file\n" (slurp (str (fs/path dir "config")))))
     (is (= ["config"] (map (comp str fs/file-name) (fs/list-dir dir))))))
+
+(defn- loaded
+  "The rules `rules`, {id rule}, loaded with the `levels` of the config."
+  [rules & levels]
+  (let [dir (support/path "levels")]
+    (fs/create-dirs dir)
+    (doseq [[id rule] rules]
+      (spit (str (fs/path dir (str (name id) ".edn"))) (pr-str rule)))
+    (rules/load-rules (cond-> {:rules (vec (keys rules)) :rule-dirs [dir]}
+                        levels (assoc :levels (first levels))))))
+
+(deftest the-config-sets-the-level-of-a-rule
+  (let [check {:expect {:support "none"}}
+        levels (fn [& args] (map :level (apply loaded args)))]
+    (is (= [:error] (levels {:a check})))
+    (is (= [:error :warning] (levels {:a check :b check} {:b :warning})))
+    (is (= [:error] (levels {:a {:files {"x" :absent}}} {:a :error})))
+    (testing "a level in the rule file has no effect"
+      (is (= [:error] (levels {:a (assoc check :level :warning)})))
+      (is (= [:warning] (levels {:a (assoc check :level :error)} {:a :warning}))))))
+
+(deftest invalid-levels-are-refused
+  (doseq [[levels message] [[[:a] #"is no map"]
+                            [nil #"is no map"]
+                            [{:a :warn} #"level of a is :warn,"]
+                            [{:typo :warning} #"names :typo, which :rules does not"]
+                            [{:files :warning} #"the rule files writes files"]]]
+    (let [e (try (loaded {:a {:expect {:x 1}} :files {:files {"x" :absent}}} levels) nil
+                 (catch clojure.lang.ExceptionInfo e e))]
+      (is (= :config (:krei/problem (ex-data e))) (pr-str levels))
+      (is (re-find message (str (ex-message e)))))))
+
+(deftest violations-carry-the-level-of-their-rule
+  (is (= [[:a :error] [:b :warning]]
+         (map (juxt :rule :level)
+              (rules/violations (loaded {:a {:expect {:x 1}} :b {:expect {:x 1}}} {:b :warning}) (repo {}) {})))))
+
+(deftest a-rule-can-take-its-exemptions-from-the-config-alone
+  (let [own {:id :own :skip-from :config}
+        any {:id :any}]
+    (is (rules/exempt? own {:configured-skip [:own]}))
+    (is (not (rules/exempt? own {:skip [:own]})))
+    (is (rules/exempt? any {:skip [:any]}))
+    (is (not (rules/exempt? any {:configured-skip [:any]})))
+    (is (not (rules/applies? own {:configured-skip [:own]})))
+    (is (rules/applies? own {:skip [:own]}))))

@@ -13,7 +13,7 @@ krei keeps files that many repositories share, such as a `LICENSE` or the absenc
 krei rules              # list the configured rules
 krei list [REPO...]     # list the managed repositories
 krei plan [REPO...]     # show what each repository needs to follow its rules
-krei check [REPO...]    # like plan, exiting non-zero when anything differs
+krei check [REPO...]    # like plan, exiting non-zero when a repository differs from a rule that is no warning
 krei sync [REPO...]     # commit the changes onto a branch, push it and open a pull request
 krei apply DIR REPO     # write the changes of one repository into the working tree DIR
 ```
@@ -33,7 +33,8 @@ Each command works on a clone below `$XDG_CACHE_HOME/krei/<host>/<path>`, fetche
  :archived false
  :forks false
  :rules [:license :citation :authors :mailmap :security :code-of-conduct :contributing
-         :no-health-files :editorconfig]
+         :no-health-files :editorconfig :ci-commands]
+ :levels {:ci-commands :warning}
  :rule-dirs ["~/.config/krei/rules"]
  :facts {"*" {:authors [{:given-names "Ada" :family-names "Lovelace" :email "ada@example.org"
                          :old-emails ["ada@old.example.org"]}]
@@ -50,6 +51,16 @@ Each command works on a clone below `$XDG_CACHE_HOME/krei/<host>/<path>`, fetche
 ```
 
 Every key is optional. Without them krei manages every repository of the inventory at `$XDG_STATE_HOME/aro/inventory.edn` with the `license` rule, reads rules from `$XDG_CONFIG_HOME/krei/rules`, and uses the branch, message and sign-off shown above. `:include` and `:exclude` take the same globs as `REPO`. Archived repositories and forks are left alone unless `:archived` or `:forks` is true.
+
+`:levels` says how a breach of a rule counts: `:error`, the default, or `:warning`. It takes only rules `:rules` names, and a rule that writes files is always an error, since a file change is either proposed or not. A `:level` in a rule file has no effect.
+
+| Output | Meaning | Exit code of `check` |
+|---|---|---|
+| `[DRIFT]` | a file to change, or a breach of a rule at `:error` | 1 |
+| `[WARN]` | a breach of a rule at `:warning` | 0 |
+| `[SKIP]` | the rules a repository is exempt from | 0 |
+
+`plan` prints the same lines and exits with 0. `sync` prints `[DRIFT]` and `[WARN]` for the breaches it leaves to be fixed by hand. A repository that krei fails on is an `[ERROR]`, which makes every command exit with 1.
 
 The XDG variables follow the XDG Base Directory Specification: one that is unset, empty or a relative path is ignored, and its default below the home directory applies. The home directory is `$HOME` when that is an absolute path, else the one the password database names; `~` and `~/…` at the start of `:inventory`, `:cache` and each of `:rule-dirs` expand to it.
 
@@ -92,7 +103,7 @@ Maps merge key by key, so `{:typos {:words ["edn"]}}` under `"*"` and `{:typos {
 
 Derived facts fill in whatever none of these set: `:title` is the `:name`, `:copyright` is `The <name> Authors`, `:homepage` is `https://<host>/<path>/`, or `https://registry.terraform.io/providers/<namespace>/<type>/` for a `:terraform-provider` named `terraform-provider-<type>`, and `:keywords` are the `:topics`. Each of `:authors` is a map of `:given-names`, `:family-names`, an optional `:email`, `:old-emails` and a `:role` of `:owner`, `:maintainer`, `:contributor` or `:translator`, `:owner` when unset; `:owners`, `:maintainers`, `:contributors` and `:translators` list the authors of each role.
 
-`:skip` names rules that do not apply to a repository.
+`:skip` names rules that do not apply to a repository, and `plan` and `check` print the rules each repository skips. A rule with `:skip-from :config` takes its exemptions from the config alone: it reads the fact `:configured-skip`, the `:skip` the config states before `.krei.edn` is merged, so a repository can neither exempt itself from such a rule nor lift an exemption the config grants. `:configured-skip` is unset when the config skips nothing, and no source can set it.
 
 `:ci` pins the metio/ci reusable workflows the generated workflows call, as `{:ref "<commit>" :version "<tag>"}`.
 
@@ -154,6 +165,7 @@ A rule is an EDN file named after the rule. krei looks for it in `:rule-dirs` fi
 | `terraform-provider-release` | `.github/workflows/release.yml`, the registry archives of a Terraform provider with GPG-signed checksums, on the slot of `:release` when commits landed since the last release | `:license`, `:go`, `:breto`, `:terraform-provider`, `:terraform-provider-release`, `:release`, `:ci` |
 | `maven-verify` | `.github/workflows/verify.yml`, the Maven pipeline, REUSE and actionlint behind one `Verify` check | `:license`, `:maven`, `:breto`, `:maven-verify`, `:ci` |
 | `verify-gate` | checks that the `Verify` job of `.github/workflows/verify.yml` runs with `if: always()` and needs every other job of the workflow, so that one required check covers them all | |
+| `ci-commands` | checks that `.breto.edn` itself defines the breto commands `ci-local` and `ci-full`, and that `ci-full` depends on `ci-local`, directly or through other commands of the file; a repository without the file is reported, and only the config can exempt one | |
 | `main-branch` | checks that the default branch is `main` and that no workflow branch filter, `refs/heads/` ref or link to the repository's own files names `master` | |
 | `no-legacy-java-ci` | no `java.properties`, `managed-java`/`managed-maven` actions, `update-parent.yml` or `reuse.yml` | `:maven-verify` |
 | `readme-mirrors` | a `Mirrors` section in `README.md` linking each mirror the `mirrors` custom property names as whitespace-separated `<host>:<path>` ids, before the `License` section, and none when the property is blank or missing | |
@@ -178,7 +190,7 @@ A rule applies when every fact in `:when` is set and none in `:unless` is. A fac
 - `{:replace [[pattern replacement] …]}` edits the file in place: each regex `pattern` is replaced by its `replacement`, a template that refers to the groups of the pattern as `$1`, `$2` and so on, while the facts it renders are written as they are, whatever `$` or `\` they hold. A path holding a glob edits every file it matches, and a file that does not exist is left alone. A replacement edits the file as the other rules of the run leave it, so it composes with a template, and a pattern matching only the old form of a line hands the new form to whoever maintains it, such as Renovate for a pinned action.
 - `{:markdown {:header template :sections [{:heading h :body template :place p} …]}}` edits a Markdown file by its parts: the preamble before the first second-level heading, and one section per second-level heading up to the next, ignoring lines inside fenced code blocks. `:header` takes the place of the preamble's leading HTML comment, first-level heading and `<img>` line. Each section's `:body` becomes the text under its heading, or `:absent`, like a body that renders blank, removes the section; `:place` puts it at `:start`, at `:end`, or `{:before h}` or `{:after h}` another section, and without one the section stays where it is. A section krei writes is set off from its neighbours by one blank line, and every other part keeps its bytes. Like `:replace`, it edits the file as the other rules leave it and leaves a missing file alone; a spec holding both applies the replacements first.
 
-A rule can also check what it cannot fix. `:expect` maps facts to the values they must have, and `:forbid` maps a glob to regexes no file it selects may match. `plan` and `check` report each breach as drift, naming the file and line, and `sync` reports it without changing anything, since a default branch or a hand-written workflow needs a decision of its own. `:allow` names a fact listing exceptions: a match whose first group is in that list is no breach, so `shared-toolchains` accepts a version in `.breto.edn` for exactly the packages in `:breto-pins`. `:gates` maps a glob of workflows to the name of a gate job, which must run with `if: always()` and need every other job of its workflow directly. GitHub counts a skipped job as passing a required check, so a gate that a failure skips, or that a failure reaches only through a job it skips, would let the failure merge.
+A rule can also check what it cannot fix. `:expect` maps facts to the values they must have, and `:forbid` maps a glob to regexes no file it selects may match. `plan` and `check` report each breach as drift, or as a warning when `:levels` says so, naming the file and line, and `sync` reports it without changing anything, since a default branch or a hand-written workflow needs a decision of its own. `:allow` names a fact listing exceptions: a match whose first group is in that list is no breach, so `shared-toolchains` accepts a version in `.breto.edn` for exactly the packages in `:breto-pins`. `:gates` maps a glob of workflows to the name of a gate job, which must run with `if: always()` and need every other job of its workflow directly. GitHub counts a skipped job as passing a required check, so a gate that a failure skips, or that a failure reaches only through a job it skips, would let the failure merge. `:commands` maps the path of a breto project file to the commands it must define, each with the commands its `:depends` must lead to, so `{".breto.edn" {"ci-local" [] "ci-full" ["ci-local"]}}` asks for two commands and an order. The file is read as data, so a command in a comment does not count; a file that is missing, a symbolic link or no EDN map is a breach. krei does not read breto's registry groups: a command one of them defines may stand in `:depends`, but it neither counts as defined nor leads to another command.
 
 `:each` names a fact holding a list, and the rule's files are then rendered once per element, which templates read as `{{each}}`. A copy reads what the other rules write in the same run, so `LICENSE` follows a `LICENSES/` file another rule rewrites.
 

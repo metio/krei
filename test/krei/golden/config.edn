@@ -5,7 +5,8 @@
 ;; inventory, the rule directory and the cache come from the XDG defaults.
 {:include ["forge.invalid/metio/*"]
  :exclude ["copy"]
- :rules [:license :editorconfig :readme-mirrors :golden-notice :golden-script :golden-dir :golden-expect :golden-pin]
+ :rules [:license :editorconfig :readme-mirrors :golden-notice :golden-script :golden-dir :golden-expect :golden-pin :golden-warning]
+ :levels {:golden-warning :warning}
  :facts {"*" {:authors [{:given-names "Ada" :family-names "Lovelace" :email "ada@example.org"
                          :old-emails ["ada@old.example.org"]}]
               :support "none"

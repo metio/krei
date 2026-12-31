@@ -35,6 +35,7 @@
     :archived false
     :forks false
     :rules [:license]
+    :levels {}
     :rule-dirs [(str (fs/path (paths/config-home opts) "krei" "rules"))]
     :facts {}
     :cache (str (fs/path (paths/cache-home opts) "krei"))

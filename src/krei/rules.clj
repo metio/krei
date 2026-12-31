@@ -16,8 +16,13 @@
   sources, templates and text are Selmer templates over the facts; a
   verbatim file is written as it is. An :absent path may be a glob, which
   deletes every file it matches. :each names a fact holding a list: the
-  files are then rendered once per element, bound to {{each}}. Facts in
-  :skip name rules that do not apply to a repository."
+  files are then rendered once per element, bound to {{each}}. The fact
+  :skip names rules that do not apply to a repository; a rule with
+  :skip-from :config reads the :skip of the config alone.
+
+  A rule can also check what krei cannot fix, with :expect, :forbid, :gates
+  and :commands (see `violations`). The config decides under :levels whether
+  a breach is an :error or a :warning."
   (:require [babashka.fs :as fs]
             [briko.edn :as edn]
             [briko.fs :as bfs]
@@ -61,21 +66,49 @@
            (dissoc location :source)
            {:id (keyword (name rule))})))
 
+(defn- check-levels!
+  "Throws the problem of a :levels that does not say, for some of `rules`,
+  whether a breach is an :error or a :warning."
+  [levels rules]
+  (let [refuse! #(throw (ex-info (apply str %&) {:krei/problem :config}))
+        by-id (into {} (map (juxt :id identity)) rules)]
+    (when-not (map? levels)
+      (refuse! ":levels is no map from a rule to :error or :warning"))
+    (doseq [[id level] levels]
+      (when-not (contains? by-id id)
+        (refuse! ":levels names " (pr-str id) ", which :rules does not"))
+      (when-not (#{:error :warning} level)
+        (refuse! "the level of " (name id) " is " (pr-str level) ", expected :error or :warning"))
+      ;; a change of a file is proposed or it is not, so it has no level
+      (when (and (= :warning level) (seq (:files (by-id id))))
+        (refuse! "the rule " (name id) " writes files, so it cannot be a :warning")))))
+
 (defn load-rules
   "The rules the config names under :rules, each loaded from :rule-dirs or
-  the rules krei ships."
-  [{:keys [rules rule-dirs]}]
-  (mapv #(load-rule rule-dirs %) rules))
+  the rules krei ships, with the :level the config gives it under :levels,
+  :error by default. The config alone sets the level: one in a rule file is
+  overridden, so a new release of a rule never changes how a breach counts."
+  [{:keys [rules rule-dirs levels] :or {levels {}}}]
+  (let [loaded (mapv #(load-rule rule-dirs %) rules)]
+    (check-levels! levels loaded)
+    (mapv #(assoc % :level (get levels (:id %) :error)) loaded)))
+
+(defn exempt?
+  "Whether the repository with `facts` skips the rule: the fact :skip names
+  it, or for a rule with :skip-from :config the :skip of the config alone,
+  so that a repository cannot exempt itself in its .krei.edn."
+  [{:keys [id skip-from]} facts]
+  (contains? (set (get facts (if (= :config skip-from) :configured-skip :skip))) id))
 
 (defn applies?
   "Whether the rule holds for `facts`: every fact of :when is set, none of
   :unless is, and the repository does not skip it. A fact is set when it
   has a value other than false, so {:maven-verify false} opts out on both
   sides."
-  [{:keys [id when unless]} facts]
+  [{:keys [when unless] :as rule} facts]
   (and (every? #(get facts %) when)
        (not-any? #(get facts %) unless)
-       (not (contains? (set (:skip facts)) id))))
+       (not (exempt? rule facts))))
 
 (defn- leaves!
   "Throws the problem of a rule naming `path`, which leaves the repository."
@@ -435,15 +468,65 @@
               (seq missing)
               (conj (str "lets " gate " pass without " (str/join ", " missing) ", which it does not need"))))))
 
+(defn- runs-before?
+  "Whether running the command `id` of `commands` runs the command `wanted`
+  first: a path of :depends leads there. A command `commands` does not hold,
+  such as one of a breto group, leads nowhere."
+  [commands id wanted]
+  (let [depends #(let [ids (get-in commands [% :depends])] (when (sequential? ids) ids))]
+    (loop [open (vec (depends id)) seen #{}]
+      (let [id (peek open)]
+        (cond
+          (empty? open) false
+          (= wanted id) true
+          (contains? seen id) (recur (pop open) seen)
+          :else (recur (into (pop open) (depends id)) (conj seen id)))))))
+
+(defn command-problems
+  "What the breto project `project` lacks of the commands `wanted`, {command
+  [the commands that have to run before it]}. `project` is nil when the
+  repository holds no such file and :invalid when the file is no EDN map.
+  Only commands the project defines itself count. breto checks the shape of
+  the rest, so :commands or :depends of another type count as empty."
+  [project wanted]
+  (let [commands (let [c (when (map? project) (:commands project))] (if (map? c) c {}))
+        names (sort (keys wanted))]
+    (cond
+      (nil? project) [(str "is no file of the repository; it has to define " (str/join ", " names))]
+      (= :invalid project) ["is no valid EDN map"]
+      :else (concat
+             (for [id names :when (not (contains? commands id))]
+               (str "defines no command " id))
+             (for [id names
+                   :when (contains? commands id)
+                   before (wanted id)
+                   :when (not (runs-before? commands id before))]
+               (str "lets " id " run without " before ", which it does not depend on"))))))
+
+(defn- project
+  "The map the EDN file `path` of the checkout at `dir` holds as `change`,
+  the change of the run to it, leaves it; nil without a regular file there,
+  :invalid for anything but one map within the bounds of briko.edn."
+  [dir path {:keys [action content] :as change}]
+  (try
+    (cond
+      (= :delete action) nil
+      change (edn/read-bytes content {:expect map?})
+      (checkout-file? dir path) (edn/read-file (str (fs/path dir path)) {:expect map?}))
+    (catch clojure.lang.ExceptionInfo e
+      (if (edn/refusal? e) :invalid (throw e)))))
+
 (defn violations
   "What the checkout at `dir` breaks of the checks in `rules`, which krei
   reports but cannot fix: a fact of :expect with another value, a match of
   a :forbid pattern in a file its glob selects, unless the first group of
-  the match is listed in the fact :allow names, and a workflow a glob of
+  the match is listed in the fact :allow names, a workflow a glob of
   :gates selects whose gate job can pass while another job fails (see
-  `gate-problems`). The files are read as `changes` leave them, so a
-  breach the same run fixes is none.
-  [{:rule :path :message}]"
+  `gate-problems`), and a breto project file named in :commands that lacks
+  a command or its dependency (see `command-problems`). The files are read
+  as `changes` leave them, so a breach the same run fixes is none. :level
+  is the level of the rule.
+  [{:rule :level :path :message}]"
   ([rules dir facts] (violations rules dir facts []))
   ([rules dir facts changes]
   (let [changed (into {} (map (juxt :path identity)) changes)
@@ -456,8 +539,10 @@
         text (fn [path]
                (if-let [{:keys [content]} (changed path)]
                  (String. ^bytes content "UTF-8")
-                 (slurp (str (fs/path dir path)))))]
-  (vec
+                 (slurp (str (fs/path dir path)))))
+        levels (into {} (map (juxt :id :level)) rules)]
+  (mapv
+   #(assoc % :level (or (levels (:rule %)) :error))
    (concat
     (for [rule rules
           :when (applies? rule facts)
@@ -480,4 +565,9 @@
           [glob gate] (sort-by key (:gates rule))
           path (files glob)
           problem (gate-problems (text path) gate)]
+      {:rule (:id rule) :path path :message (str path " " problem)})
+    (for [rule rules
+          :when (applies? rule facts)
+          [path wanted] (sort-by key (:commands rule))
+          problem (command-problems (project dir path (changed path)) wanted)]
       {:rule (:id rule) :path path :message (str path " " problem)}))))))

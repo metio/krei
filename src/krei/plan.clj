@@ -33,7 +33,8 @@
 
 (defn inspect
   "The changes `repository` needs for `rules` to hold on its default branch:
-  {:repository :dir :changes :violations :bootstrap?}. :bootstrap? is true
+  {:repository :dir :changes :violations :exempt :bootstrap?}. :exempt lists
+  the ids of the rules the repository skips. :bootstrap? is true
   when the remote holds no branch yet, so the changes start the default
   branch, and the repository then carries the fact :bootstrap. `io` holds
   the options of the git calls under :git (see krei.git)."
@@ -46,6 +47,7 @@
      :dir dir
      :changes changes
      :violations (rules/violations rules dir facts changes)
+     :exempt (mapv :id (filter #(rules/exempt? % facts) rules))
      :bootstrap? bootstrap?}))
 
 (defn apply-into!

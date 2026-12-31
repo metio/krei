@@ -8,7 +8,8 @@
   glob patterns from the least to the most specific, under the exact
   repository id, and the repository's own .krei.edn. Maps merge key by key.
   Facts derived from others fill in last, for whatever none of the sources
-  set."
+  set. :configured-skip is the :skip of the config alone, which no other
+  source can set."
   (:require [babashka.fs :as fs]
             [briko.edn :as edn]
             [briko.fs :as bfs]
@@ -151,6 +152,16 @@
       (update facts :release merge (select-keys slot [:cron])))
     facts))
 
+(defn- with-configured-skip
+  "`facts` with the rules the config alone skips as :configured-skip, absent
+  when it skips none, whatever another source put there: a rule that takes
+  its exemptions from the config reads this fact, so a repository must not
+  be able to set it."
+  [facts configured]
+  (let [skip (:skip configured)]
+    (cond-> (dissoc facts :configured-skip)
+      (seq skip) (assoc :configured-skip skip))))
+
 (defn facts
   "Every fact about `repository`, checked out at `dir`, under `config`, whose
   :calendar holds the release slots. Each fact :pins names is the pin its
@@ -162,7 +173,8 @@
   ;; :license is the one license the checkout, the config and .krei.edn
   ;; agree on after merging, so a configured :licenses outranks a stale file
   ;; in LICENSES/; the inventory's guess stands only when they name none
-  (let [stated (deep-merge (detect dir) (configured (:facts config) repository) (own dir))
+  (let [from-config (configured (:facts config) repository)
+        stated (deep-merge (detect dir) from-config (own dir))
         stated (merge stated (pins/pins (:pins stated) (pins/view dir changes)))
         licenses (:licenses stated)
         license (or (:license stated) (when (= 1 (count licenses)) (first licenses)))]
@@ -172,7 +184,8 @@
         ;; license from, so the license fact names the text to write there
         (cond-> (and (:bootstrap repository) license (empty? licenses)) (assoc :licenses [license]))
         (scheduled (:calendar config))
-        derive-facts))))
+        derive-facts
+        (with-configured-skip from-config)))))
 
 (defn- plain
   "`x` with every keyword value turned into its name, so templates print

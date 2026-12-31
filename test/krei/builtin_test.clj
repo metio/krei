@@ -529,3 +529,54 @@
               "Sebastian Hoß <seb@hoß.de> <sebhoss@pm.me>\n"
               "Sebastian Hoß <seb@hoß.de> <mail@shoss.de>\n")
          (get (render :mailmap (update devcontainers :authors conj {:given-names "Ada" :family-names "Lovelace"})) ".mailmap"))))
+
+(deftest ci-commands-reports-a-breto-project-without-the-two-commands
+  (let [dir (support/path "repo")
+        file (str dir "/.breto.edn")
+        rule [(rules/load-rule [] :ci-commands)]
+        messages (fn [& [changes]] (map :message (rules/violations rule dir {} (or changes []))))
+        given (fn [content] (spit file content) (messages))
+        no-file [".breto.edn is no file of the repository; it has to define ci-full, ci-local"]
+        neither [".breto.edn defines no command ci-full" ".breto.edn defines no command ci-local"]
+        no-edge [".breto.edn lets ci-full run without ci-local, which it does not depend on"]
+        invalid [".breto.edn is no valid EDN map"]
+        good (pr-str {:commands {"ci-local" {:run ["true"]} "ci-full" {:depends ["ci-local"]}}})]
+    (fs/create-dirs dir)
+    (testing "a repository without the file is reported"
+      (is (= no-file (messages))))
+    (testing "the dependency holds directly and through other commands"
+      (is (= [] (given good)))
+      (is (= [] (given (pr-str {:commands {"ci-local" {:run ["true"]}
+                                           "checks" {:depends ["ci-lint" "ci-local"]}
+                                           "ci-full" {:depends ["checks" "e2e"]}
+                                           "e2e" {:run ["true"]}}})))))
+    (testing "each missing command is reported"
+      (is (= neither (given "{:packages [\"@lint\"]}")))
+      (is (= [(first neither)] (given (pr-str {:commands {"ci-local" {:run ["true"]}}}))))
+      (is (= [(second neither)] (given (pr-str {:commands {"ci-full" {:depends ["ci-local"]}}})))))
+    (testing "ci-full has to lead to ci-local"
+      (doseq [depends [nil [] ["ci-lint"] ["ci-full"] ["a"] "ci-local" {"ci-local" true} [nil]]]
+        (is (= no-edge (given (pr-str {:commands {"ci-local" {:run ["true"]}
+                                                  "a" {:depends ["b"]}
+                                                  "b" {:depends ["a"]}
+                                                  "ci-full" {:run ["true"] :depends depends}}})))
+            (pr-str depends))))
+    (testing "names in a comment do not count"
+      (is (= neither (given (str "{:packages []\n ;; " good "\n #_#_:commands " (pr-str (:commands (read-string good))) "}")))))
+    (testing "commands of the wrong type count as none"
+      (doseq [commands [["ci-local" "ci-full"] "ci-local" #{"ci-local" "ci-full"} nil]]
+        (is (= neither (given (pr-str {:commands commands}))) (pr-str commands))))
+    (testing "what is no EDN map is reported without its text"
+      (doseq [content ["" "{:commands" "[1]" "{} {}" "{:a #secret 1}" (str (apply str (repeat 100 "[")) (apply str (repeat 100 "]")))
+                       (str "{:a \"" (apply str (repeat 1100000 "x")) "\"}")]]
+        (is (= invalid (given content)) (subs content 0 (min 20 (count content))))))
+    (testing "the file is read as the changes of the run leave it"
+      (spit file good)
+      (is (= no-file (messages [{:rule :x :path ".breto.edn" :action :delete :content :absent}])))
+      (is (= neither (messages [{:rule :x :path ".breto.edn" :action :update :content (.getBytes "{}")}])))
+      (fs/delete file)
+      (is (= [] (messages [{:rule :x :path ".breto.edn" :action :create :content (.getBytes ^String good)}]))))
+    (testing "a symbolic link is no file of the repository"
+      (spit (support/path "elsewhere.edn") good)
+      (fs/create-sym-link file (support/path "elsewhere.edn"))
+      (is (= no-file (messages))))))
